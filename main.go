@@ -19,7 +19,7 @@ func main() {
 	flag.Parse()
 
 	err := providerserver.Serve(context.Background(), provider.New(version), providerserver.ServeOpts{
-		Address: "registry.terraform.io/labbs/linux",
+		Address: "registry.tf.infra.goodkind.io/goodkind/linux",
 		Debug:   debug,
 	})
 	if err != nil {

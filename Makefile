@@ -1,31 +1,18 @@
-default: fmt lint install generate
+# `make help` lists every target. Build and release come from the central
+# go-makefile pipeline that bootstrap.mk fetches at parse time.
 
-build:
-	go build -v ./...
+BINARY := terraform-provider-linux
+CMD    := .
 
-install: build
-	go install -v ./...
+GO_MK_MODULES := go-build.mk go-release.mk
 
-lint:
-	golangci-lint run
+include bootstrap.mk
+
+.PHONY: generate testenv-up testenv-down testacc-ssh
 
 generate:
 	cd tools; go generate ./...
 
-fmt:
-	gofmt -s -w -e .
-
-test:
-	go test -v -cover -timeout=120s -parallel=10 ./...
-
-testacc:
-	TF_ACC=1 go test -v -cover -timeout 120m ./...
-
-# Acceptance tests against a throwaway Debian host running systemd, reached
-# over SSH as a user that needs a password for sudo (see testenv/). The
-# container is privileged so that tests can change kernel parameters and the
-# host name. With Docker: make testenv-up TESTENV_ENGINE=docker \
-#   TESTENV_RUN_FLAGS="--privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw"
 TESTENV_ENGINE ?= podman
 TESTENV_RUN_FLAGS ?= --privileged
 TESTENV_NAME = terraform-provider-linux-testenv
@@ -46,5 +33,3 @@ testacc-ssh:
 	LINUX_SSH_USER=deploy LINUX_SSH_PASSWORD=deploy LINUX_SSH_INSECURE_IGNORE_HOST_KEY=true \
 	LINUX_SUDO=true LINUX_SUDO_PASSWORD=deploy LINUX_ACC_SYSTEMD=1 LINUX_ACC_ROOT=1 \
 	go test -v -cover -timeout 30m ./internal/provider/
-
-.PHONY: fmt lint test testacc build install generate testenv-up testenv-down testacc-ssh

@@ -36,3 +36,6 @@ website/vendor
 
 # Provider binary built by go build.
 /terraform-provider-linux
+
+# go-makefile local cache.
+.make/
