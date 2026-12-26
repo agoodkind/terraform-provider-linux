@@ -37,5 +37,13 @@ website/vendor
 # Provider binary built by go build.
 /terraform-provider-linux
 
-# go-makefile local cache.
+# go-makefile local cache and baseline allowlist.
 .make/
+/.cache_ggshield
+go.work
+go.work.sum
+!.golangci-lint-baseline.txt
+!.gocyclo-baseline.txt
+!.deadcode-baseline.txt
+!.staticcheck-extra-baseline.txt
+!.go-mk-applied-notices
