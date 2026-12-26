@@ -50,6 +50,7 @@ type fileBlockModel struct {
 
 func (m *fileBlockModel) spec() textedit.Block {
 	marker := m.Marker.ValueString()
+
 	return textedit.Block{
 		Begin:   strings.ReplaceAll(marker, "{mark}", "BEGIN"),
 		End:     strings.ReplaceAll(marker, "{mark}", "END"),
@@ -61,11 +62,19 @@ func (m *fileBlockModel) spec() textedit.Block {
 	}
 }
 
-func (r *fileBlockResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *fileBlockResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_file_block"
 }
 
-func (r *fileBlockResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *fileBlockResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	attributes := map[string]schema.Attribute{
 		"id": schema.StringAttribute{
 			Computed:            true,
@@ -89,14 +98,19 @@ func (r *fileBlockResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			MarkdownDescription: "Marker line, where `{mark}` becomes `BEGIN` and `END`. Give each block of a file its own marker, such as `# {mark} nginx upstreams`. " +
 				"Defaults to `" + defaultBlockMarker + "`.",
 			Validators: []validator.String{
-				stringvalidator.RegexMatches(regexpMustContainMark, "must contain {mark} and fit on a single line"),
+				stringvalidator.RegexMatches(
+					regexpMustContainMark,
+					"must contain {mark} and fit on a single line",
+				),
 			},
 			PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 		},
 	}
+
 	for name, attribute := range insertPositionAttributes("block") {
 		attributes[name] = attribute
 	}
+
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a block of lines between two marker lines in a file, like Ansible's `blockinfile`. " +
 			"The rest of the file is left untouched. Changes made to the block outside of Terraform show up in the plan. " +
@@ -105,97 +119,147 @@ func (r *fileBlockResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	}
 }
 
-func (r *fileBlockResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *fileBlockResource) ValidateConfig(
+	ctx context.Context,
+	req resource.ValidateConfigRequest,
+	resp *resource.ValidateConfigResponse,
+) {
 	var cfg fileBlockModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if resp.Diagnostics.HasError() || cfg.Content.IsUnknown() || cfg.Marker.IsUnknown() {
 		return
 	}
+
 	if cfg.Marker.IsNull() {
 		cfg.Marker = types.StringValue(defaultBlockMarker)
 	}
+
 	spec := cfg.spec()
 	for _, line := range strings.Split(cfg.Content.ValueString(), "\n") {
 		if line == spec.Begin || line == spec.End {
-			resp.Diagnostics.AddAttributeError(path.Root("content"), "Invalid content",
-				fmt.Sprintf("The content must not contain the marker line %q.", line))
+			resp.Diagnostics.AddAttributeError(
+				path.Root("content"),
+				"Invalid content",
+				fmt.Sprintf("The content must not contain the marker line %q.", line),
+			)
+
 			return
 		}
 	}
 }
 
-func (r *fileBlockResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *fileBlockResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan fileBlockModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() || !r.ensure(ctx, &plan, resp.Diagnostics.AddError) {
 		return
 	}
+
 	plan.ID = types.StringValue(randomID())
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *fileBlockResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *fileBlockResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state fileBlockModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	content, err := r.client.ReadFile(ctx, state.Path.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
 		return
 	}
+
 	inner, ok := state.spec().Find(string(content))
 	if !ok {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if !textedit.SameText(inner, state.Content.ValueString()) {
 		state.Content = types.StringValue(inner)
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *fileBlockResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *fileBlockResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan fileBlockModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() || !r.ensure(ctx, &plan, resp.Diagnostics.AddError) {
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *fileBlockResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *fileBlockResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state fileBlockModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	spec := state.spec()
-	_, err := r.client.EditFile(ctx, state.Path.ValueString(), nil, func(content []byte) ([]byte, error) {
-		return []byte(spec.Remove(string(content))), nil
-	})
+	_, err := r.client.EditFile(
+		ctx,
+		state.Path.ValueString(),
+		nil,
+		func(content []byte) ([]byte, error) {
+			return []byte(spec.Remove(string(content))), nil
+		},
+	)
 	if err != nil && !system.IsNotExist(err) {
 		resp.Diagnostics.AddError("Cannot remove block", err.Error())
 	}
 }
 
-func (r *fileBlockResource) ensure(ctx context.Context, plan *fileBlockModel, addError func(string, string)) bool {
+func (r *fileBlockResource) ensure(
+	ctx context.Context,
+	plan *fileBlockModel,
+	addError func(string, string),
+) bool {
 	var create *system.Attributes
 	if plan.Create.ValueBool() {
 		create = &system.Attributes{Mode: "0644"}
 	}
+
 	spec := plan.spec()
-	_, err := r.client.EditFile(ctx, plan.Path.ValueString(), create, func(content []byte) ([]byte, error) {
-		return []byte(spec.Ensure(string(content))), nil
-	})
+	_, err := r.client.EditFile(
+		ctx,
+		plan.Path.ValueString(),
+		create,
+		func(content []byte) ([]byte, error) {
+			return []byte(spec.Ensure(string(content))), nil
+		},
+	)
 	if err != nil {
 		addError("Cannot edit file", err.Error())
 		return false
 	}
+
 	return true
 }

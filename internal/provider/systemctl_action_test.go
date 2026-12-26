@@ -18,23 +18,28 @@ func TestAccSystemctlAction(t *testing.T) {
 		_ = c.Systemctl(context.Background(), "stop", unit)
 		_ = c.Remove(context.Background(), "/etc/systemd/system/"+unit)
 	})
-	resource.Test(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheckSystemd(t) },
-		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_14_0)},
-		ProtoV6ProviderFactories: testAccProviders,
-		Steps: []resource.TestStep{
-			{
-				Config: `
+	resource.Test(
+		t,
+		resource.TestCase{
+			PreCheck: func() { testAccPreCheckSystemd(t) },
+			TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+				tfversion.SkipBelow(tfversion.Version1_14_0),
+			},
+			ProtoV6ProviderFactories: testAccProviders,
+			Steps: []resource.TestStep{
+				{
+					Config: `
 action "linux_systemctl" "missing_unit" {
   config {
     command = "restart"
   }
 }
 `,
-				ExpectError: regexp.MustCompile(`restart requires a unit`),
-			},
-			{
-				Config: fmt.Sprintf(`
+					ExpectError: regexp.MustCompile(`restart requires a unit`),
+				},
+				{
+					Config: fmt.Sprintf(
+						`
 action "linux_systemctl" "reload" {
   config {
     command = "daemon-reload"
@@ -59,9 +64,12 @@ resource "linux_file" "unit" {
     }
   }
 }
-`, unit),
-				Check: checkUnit(t, unit, false, true),
+`,
+						unit,
+					),
+					Check: checkUnit(t, unit, false, true),
+				},
 			},
 		},
-	})
+	)
 }

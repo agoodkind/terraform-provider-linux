@@ -14,7 +14,8 @@ func TestAccPatch(t *testing.T) {
 	cleanupRemoteDir(t, p)
 	writeSSHDConfig(t, p)
 
-	config := fmt.Sprintf(`
+	config := fmt.Sprintf(
+		`
 resource "linux_patch" "test" {
   path  = %q
   patch = <<-EOT
@@ -28,30 +29,35 @@ resource "linux_patch" "test" {
      UsePAM yes
   EOT
 }
-`, p)
+`,
+		p,
+	)
 	patched := strings.Replace(testSSHDConfig, "PermitRootLogin yes", "PermitRootLogin no", 1)
 
-	resource.Test(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheckLinux(t) },
-		ProtoV6ProviderFactories: testAccProviders,
-		// Destroying reverts the patch.
-		CheckDestroy: checkRemoteFile(t, p, testSSHDConfig, "0640"),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				Check:  checkRemoteFile(t, p, patched, "0640"),
-			},
-			{
-				// Reverting the change outside of Terraform makes it apply again.
-				PreConfig:          func() { writeSSHDConfig(t, p) },
-				Config:             config,
-				PlanOnly:           true,
-				ExpectNonEmptyPlan: true,
-			},
-			{
-				Config: config,
-				Check:  checkRemoteFile(t, p, patched, "0640"),
+	resource.Test(
+		t,
+		resource.TestCase{
+			PreCheck:                 func() { testAccPreCheckLinux(t) },
+			ProtoV6ProviderFactories: testAccProviders,
+			// Destroying reverts the patch.
+			CheckDestroy: checkRemoteFile(t, p, testSSHDConfig, "0640"),
+			Steps: []resource.TestStep{
+				{
+					Config: config,
+					Check:  checkRemoteFile(t, p, patched, "0640"),
+				},
+				{
+					// Reverting the change outside of Terraform makes it apply again.
+					PreConfig:          func() { writeSSHDConfig(t, p) },
+					Config:             config,
+					PlanOnly:           true,
+					ExpectNonEmptyPlan: true,
+				},
+				{
+					Config: config,
+					Check:  checkRemoteFile(t, p, patched, "0640"),
+				},
 			},
 		},
-	})
+	)
 }

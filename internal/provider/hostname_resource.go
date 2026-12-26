@@ -29,11 +29,19 @@ type hostnameModel struct {
 	Name types.String `tfsdk:"name"`
 }
 
-func (r *hostnameResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *hostnameResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_hostname"
 }
 
-func (r *hostnameResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *hostnameResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Sets the host name, now and after reboots, with `hostnamectl` when available and `/etc/hostname` otherwise. " +
 			"`/etc/hosts` is not changed. Destroying the resource leaves the host name as it is.",
@@ -46,38 +54,56 @@ func (r *hostnameResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			"name": schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Host name, such as `web-1` or `web-1.example.com`.",
-				Validators: []validator.String{stringvalidator.RegexMatches(
-					regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$`), "must be a valid host name")},
+				Validators: []validator.String{
+					stringvalidator.RegexMatches(
+						regexp.MustCompile(
+							`^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$`,
+						),
+						"must be a valid host name",
+					),
+				},
 			},
 		},
 	}
 }
 
-func (r *hostnameResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *hostnameResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan hostnameModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if err := r.client.SetHostname(ctx, plan.Name.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Cannot set host name", err.Error())
 		return
 	}
+
 	plan.ID = types.StringValue("hostname")
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *hostnameResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *hostnameResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state hostnameModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	current, persisted, err := r.client.Hostname(ctx)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read host name", err.Error())
 		return
 	}
+
 	switch name := state.Name.ValueString(); {
 	case current != name:
 		state.Name = types.StringValue(current)
@@ -85,22 +111,33 @@ func (r *hostnameResource) Read(ctx context.Context, req resource.ReadRequest, r
 		// The name would change on the next reboot.
 		state.Name = types.StringValue(persisted)
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *hostnameResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *hostnameResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan hostnameModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if err := r.client.SetHostname(ctx, plan.Name.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Cannot set host name", err.Error())
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *hostnameResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
+func (r *hostnameResource) Delete(
+	context.Context,
+	resource.DeleteRequest,
+	*resource.DeleteResponse,
+) {
 	// A host always has a name: it is left as it is.
 }

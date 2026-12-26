@@ -55,9 +55,11 @@ func (a Attributes) commands(target string) []string {
 	case a.Group != "":
 		lines = append(lines, "chgrp -- "+q(a.Group)+" "+target)
 	}
+
 	if a.Mode != "" {
 		lines = append(lines, "chmod -- "+q(a.Mode)+" "+target)
 	}
+
 	return lines
 }
 
@@ -72,6 +74,7 @@ func CheckPath(p string) error {
 	case p == "/":
 		return errors.New("must not be the root directory")
 	}
+
 	return nil
 }
 
@@ -81,10 +84,12 @@ func ParseMode(s string) (uint32, error) {
 	if len(s) < 3 || len(s) > 4 {
 		return 0, fmt.Errorf("invalid mode %q: expected 3 or 4 octal digits", s)
 	}
+
 	mode, err := strconv.ParseUint(s, 8, 32)
 	if err != nil {
 		return 0, fmt.Errorf("invalid mode %q: expected 3 or 4 octal digits", s)
 	}
+
 	return uint32(mode), nil
 }
 
@@ -109,15 +114,22 @@ func (c *Client) stat(ctx context.Context, p string, follow bool) (*FileInfo, er
 	if follow {
 		exists, stat = `[ -e "$p" ]`, "stat -L"
 	}
-	out, err := c.exec(ctx, script(
-		"p="+q(p),
-		fmt.Sprintf(`%s || exit %d`, exists, exitNotFound),
-		`exec `+stat+` -c '%F|%a|%U|%u|%G|%g|%s' -- "$p"`,
-	), nil)
+
+	out, err := c.exec(
+		ctx,
+		script(
+			"p="+q(p),
+			fmt.Sprintf(`%s || exit %d`, exists, exitNotFound),
+			`exec `+stat+` -c '%F|%a|%U|%u|%G|%g|%s' -- "$p"`,
+		),
+		nil,
+	)
 	if err != nil {
 		return nil, wrap(err, "stat", p)
 	}
+
 	info, err := parseStat(string(out))
+
 	return info, wrap(err, "stat", p)
 }
 
@@ -126,14 +138,17 @@ func parseStat(out string) (*FileInfo, error) {
 	if len(fields) != 7 {
 		return nil, fmt.Errorf("unexpected stat output %q", out)
 	}
+
 	mode, err := strconv.ParseUint(fields[1], 8, 32)
 	if err != nil {
 		return nil, fmt.Errorf("unexpected stat mode %q", fields[1])
 	}
+
 	size, err := strconv.ParseInt(fields[6], 10, 64)
 	if err != nil {
 		return nil, fmt.Errorf("unexpected stat size %q", fields[6])
 	}
+
 	info := &FileInfo{
 		Mode:  FormatMode(uint32(mode)),
 		Owner: fields[2],
@@ -145,9 +160,11 @@ func parseStat(out string) (*FileInfo, error) {
 	if info.Owner == "UNKNOWN" {
 		info.Owner = info.UID
 	}
+
 	if info.Group == "UNKNOWN" {
 		info.Group = info.GID
 	}
+
 	switch fields[0] {
 	case "regular file", "regular empty file":
 		info.Type = TypeFile
@@ -158,42 +175,53 @@ func parseStat(out string) (*FileInfo, error) {
 	default:
 		info.Type = TypeOther
 	}
+
 	return info, nil
 }
 
 // ReadFile returns the content of the file at p.
 func (c *Client) ReadFile(ctx context.Context, p string) ([]byte, error) {
-	out, err := c.exec(ctx, script(
-		"p="+q(p),
-		fmt.Sprintf(`[ -e "$p" ] || exit %d`, exitNotFound),
-		`exec cat -- "$p"`,
-	), nil)
+	out, err := c.exec(
+		ctx,
+		script("p="+q(p), fmt.Sprintf(`[ -e "$p" ] || exit %d`, exitNotFound), `exec cat -- "$p"`),
+		nil,
+	)
+
 	return out, wrap(err, "read", p)
 }
 
 // FileSHA256 returns the hex-encoded SHA-256 digest of the file at p.
 func (c *Client) FileSHA256(ctx context.Context, p string) (string, error) {
-	out, err := c.exec(ctx, script(
-		"p="+q(p),
-		fmt.Sprintf(`[ -e "$p" ] || exit %d`, exitNotFound),
-		`sha256sum < "$p"`,
-	), nil)
+	out, err := c.exec(
+		ctx,
+		script("p="+q(p), fmt.Sprintf(`[ -e "$p" ] || exit %d`, exitNotFound), `sha256sum < "$p"`),
+		nil,
+	)
 	if err != nil {
 		return "", wrap(err, "hash", p)
 	}
+
 	sum, _, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
 	if len(sum) != 64 {
 		return "", fmt.Errorf("hash %s: unexpected sha256sum output %q", p, out)
 	}
+
 	return sum, nil
 }
 
 // WriteFile replaces the file at p with content, atomically: readers see
 // either the old or the new content. The mode defaults to 0644.
-func (c *Client) WriteFile(ctx context.Context, p string, content io.Reader, attrs Attributes, createParents bool) error {
+func (c *Client) WriteFile(
+	ctx context.Context,
+	p string,
+	content io.Reader,
+	attrs Attributes,
+	createParents bool,
+) error {
 	if attrs.Mode == "" {
 		attrs.Mode = "0644"
 	}
+
 	lines := []string{
 		"set -e",
 		"p=" + q(p),
@@ -203,7 +231,9 @@ func (c *Client) WriteFile(ctx context.Context, p string, content io.Reader, att
 	if createParents {
 		lines = append(lines, `mkdir -p -- "$d"`)
 	}
-	lines = append(lines,
+
+	lines = append(
+		lines,
 		// The temporary file lives next to p, so that mv is a rename.
 		`tmp=$(mktemp "$d/.terraform-provider-linux.XXXXXX")`,
 		`trap 'rm -f -- "$tmp"' EXIT`,
@@ -212,6 +242,7 @@ func (c *Client) WriteFile(ctx context.Context, p string, content io.Reader, att
 	lines = append(lines, attrs.commands(`"$tmp"`)...)
 	lines = append(lines, `mv -f -- "$tmp" "$p"`, "trap - EXIT")
 	_, err := c.exec(ctx, script(lines...), content)
+
 	return wrap(err, "write", p)
 }
 
@@ -224,6 +255,7 @@ func (c *Client) SetAttributes(ctx context.Context, p string, attrs Attributes) 
 	}
 	lines = append(lines, attrs.commands(`"$p"`)...)
 	_, err := c.exec(ctx, script(lines...), nil)
+
 	return wrap(err, "chmod/chown", p)
 }
 
@@ -233,6 +265,7 @@ func (c *Client) Mkdir(ctx context.Context, p string, attrs Attributes, createPa
 	if createParents {
 		mkdir = `mkdir -p -- "$p"`
 	}
+
 	lines := []string{
 		"set -e",
 		"p=" + q(p),
@@ -240,6 +273,7 @@ func (c *Client) Mkdir(ctx context.Context, p string, attrs Attributes, createPa
 	}
 	lines = append(lines, attrs.commands(`"$p"`)...)
 	_, err := c.exec(ctx, script(lines...), nil)
+
 	return wrap(err, "mkdir", p)
 }
 
@@ -248,7 +282,9 @@ func (c *Client) Remove(ctx context.Context, p string) error {
 	if err := CheckPath(p); err != nil {
 		return wrap(err, "remove", p)
 	}
+
 	_, err := c.exec(ctx, "exec rm -f -- "+q(p), nil)
+
 	return wrap(err, "remove", p)
 }
 
@@ -258,15 +294,14 @@ func (c *Client) RemoveDir(ctx context.Context, p string, recursive bool) error 
 	if err := CheckPath(p); err != nil {
 		return wrap(err, "remove", p)
 	}
+
 	rm := `exec rmdir -- "$p"`
 	if recursive {
 		rm = `exec rm -rf -- "$p"`
 	}
-	_, err := c.exec(ctx, script(
-		"p="+q(p),
-		`[ -e "$p" ] || exit 0`,
-		rm,
-	), nil)
+
+	_, err := c.exec(ctx, script("p="+q(p), `[ -e "$p" ] || exit 0`, rm), nil)
+
 	return wrap(err, "remove", p)
 }
 
@@ -274,7 +309,12 @@ func (c *Client) RemoveDir(ctx context.Context, p string, recursive bool) error 
 // its permissions and owner, and reports whether the content changed. When
 // the file does not exist, it is created with the attributes create, or
 // EditFile fails if create is nil. Edits of a file are serialized.
-func (c *Client) EditFile(ctx context.Context, p string, create *Attributes, edit func(content []byte) ([]byte, error)) (bool, error) {
+func (c *Client) EditFile(
+	ctx context.Context,
+	p string,
+	create *Attributes,
+	edit func(content []byte) ([]byte, error),
+) (bool, error) {
 	defer c.lock("file:" + p)()
 
 	content, err := c.ReadFile(ctx, p)
@@ -290,6 +330,7 @@ func (c *Client) EditFile(ctx context.Context, p string, create *Attributes, edi
 		if err != nil {
 			return false, err
 		}
+
 		attrs = Attributes{Mode: info.Mode, Owner: info.UID, Group: info.GID}
 	}
 
@@ -297,22 +338,29 @@ func (c *Client) EditFile(ctx context.Context, p string, create *Attributes, edi
 	if err != nil {
 		return false, wrap(err, "edit", p)
 	}
+
 	if !created && bytes.Equal(edited, content) {
 		return false, nil
 	}
+
 	return true, c.WriteFile(ctx, p, bytes.NewReader(edited), attrs, create != nil)
 }
 
 // Readlink returns the target of the symbolic link at p.
 func (c *Client) Readlink(ctx context.Context, p string) (string, error) {
-	out, err := c.exec(ctx, script(
-		"p="+q(p),
-		fmt.Sprintf(`[ -L "$p" ] || exit %d`, exitNotFound),
-		`exec readlink -- "$p"`,
-	), nil)
+	out, err := c.exec(
+		ctx,
+		script(
+			"p="+q(p),
+			fmt.Sprintf(`[ -L "$p" ] || exit %d`, exitNotFound),
+			`exec readlink -- "$p"`,
+		),
+		nil,
+	)
 	if err != nil {
 		return "", wrap(err, "readlink", p)
 	}
+
 	return strings.TrimSuffix(string(out), "\n"), nil
 }
 
@@ -327,7 +375,9 @@ func (c *Client) Symlink(ctx context.Context, target, p string, createParents bo
 	if createParents {
 		lines = append(lines, "mkdir -p -- "+q(path.Dir(p)))
 	}
+
 	lines = append(lines, "ln -sfn -- "+q(target)+` "$p"`)
 	_, err := c.exec(ctx, script(lines...), nil)
+
 	return wrap(err, "symlink", p)
 }

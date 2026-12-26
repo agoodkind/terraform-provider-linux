@@ -42,6 +42,7 @@ func (e *ExitError) Error() string {
 	if msg == "" {
 		return fmt.Sprintf("exit status %d", e.ExitCode)
 	}
+
 	return fmt.Sprintf("exit status %d: %s", e.ExitCode, msg)
 }
 
@@ -51,6 +52,7 @@ func ExitCode(err error) (int, bool) {
 	if errors.As(err, &exitErr) {
 		return exitErr.ExitCode, true
 	}
+
 	return 0, false
 }
 

@@ -23,7 +23,13 @@ var (
 )
 
 // triggerActions are the systemctl commands a change of triggers can run.
-var triggerActions = []string{"restart", "reload", "reload-or-restart", "try-restart", "try-reload-or-restart"}
+var triggerActions = []string{
+	"restart",
+	"reload",
+	"reload-or-restart",
+	"try-restart",
+	"try-reload-or-restart",
+}
 
 // NewSystemdUnitResource returns the linux_systemd_unit resource.
 func NewSystemdUnitResource() resource.Resource {
@@ -46,11 +52,19 @@ type systemdUnitModel struct {
 	RevertOnDestroy types.Bool   `tfsdk:"revert_on_destroy"`
 }
 
-func (r *systemdUnitResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *systemdUnitResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_systemd_unit"
 }
 
-func (r *systemdUnitResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *systemdUnitResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages the state of a systemd unit: whether it is enabled, running or masked. " +
 			"Attributes left unset are not managed. Use `triggers` to restart the unit when its configuration changes.",
@@ -107,82 +121,123 @@ func (r *systemdUnitResource) Schema(_ context.Context, _ resource.SchemaRequest
 	}
 }
 
-func (r *systemdUnitResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *systemdUnitResource) ValidateConfig(
+	ctx context.Context,
+	req resource.ValidateConfigRequest,
+	resp *resource.ValidateConfigResponse,
+) {
 	var cfg systemdUnitModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if resp.Diagnostics.HasError() || !cfg.Masked.ValueBool() {
 		return
 	}
+
 	if cfg.Enabled.ValueBool() {
-		resp.Diagnostics.AddAttributeError(path.Root("enabled"), "Conflicting configuration", "A masked unit cannot be enabled.")
+		resp.Diagnostics.AddAttributeError(
+			path.Root("enabled"),
+			"Conflicting configuration",
+			"A masked unit cannot be enabled.",
+		)
 	}
+
 	if cfg.Active.ValueBool() {
-		resp.Diagnostics.AddAttributeError(path.Root("active"), "Conflicting configuration", "A masked unit cannot be active.")
+		resp.Diagnostics.AddAttributeError(
+			path.Root("active"),
+			"Conflicting configuration",
+			"A masked unit cannot be active.",
+		)
 	}
 }
 
-func (r *systemdUnitResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *systemdUnitResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan systemdUnitModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if err := r.apply(ctx, &plan, nil, resp.Diagnostics.AddWarning); err != nil {
 		resp.Diagnostics.AddError("Cannot configure unit", err.Error())
 		return
 	}
+
 	plan.ID = plan.Name
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *systemdUnitResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *systemdUnitResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state systemdUnitModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	status, err := r.client.UnitStatus(ctx, state.Name.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read unit", err.Error())
 		return
 	}
+
 	if !status.Exists() && !status.Masked() {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	// Only the attributes the configuration manages are refreshed.
 	if !state.Enabled.IsNull() && status.CanBeEnabled() {
 		state.Enabled = types.BoolValue(status.Enabled())
 	}
+
 	if !state.Active.IsNull() {
 		state.Active = types.BoolValue(status.Active())
 	}
+
 	if !state.Masked.IsNull() {
 		state.Masked = types.BoolValue(status.Masked())
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *systemdUnitResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *systemdUnitResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan, state systemdUnitModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if err := r.apply(ctx, &plan, &state, resp.Diagnostics.AddWarning); err != nil {
 		resp.Diagnostics.AddError("Cannot configure unit", err.Error())
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *systemdUnitResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *systemdUnitResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state systemdUnitModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || !state.RevertOnDestroy.ValueBool() {
 		return
 	}
+
 	name := state.Name.ValueString()
 	status, err := r.client.UnitStatus(ctx, name)
 	if err != nil {
@@ -194,12 +249,15 @@ func (r *systemdUnitResource) Delete(ctx context.Context, req resource.DeleteReq
 	if state.Masked.ValueBool() && status.Masked() {
 		commands = append(commands, "unmask")
 	}
+
 	if state.Active.ValueBool() && status.Active() {
 		commands = append(commands, "stop")
 	}
+
 	if state.Enabled.ValueBool() && status.Enabled() {
 		commands = append(commands, "disable")
 	}
+
 	for _, command := range commands {
 		if err := r.client.Systemctl(ctx, command, name); err != nil {
 			resp.Diagnostics.AddError("Cannot revert unit", err.Error())
@@ -208,16 +266,25 @@ func (r *systemdUnitResource) Delete(ctx context.Context, req resource.DeleteReq
 	}
 }
 
-func (r *systemdUnitResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *systemdUnitResource) ImportState(
+	ctx context.Context,
+	req resource.ImportStateRequest,
+	resp *resource.ImportStateResponse,
+) {
 	status, err := r.client.UnitStatus(ctx, req.ID)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read unit", err.Error())
 		return
 	}
+
 	if !status.Exists() && !status.Masked() {
-		resp.Diagnostics.AddError("Unit not found", fmt.Sprintf("systemd does not know the unit %q.", req.ID))
+		resp.Diagnostics.AddError(
+			"Unit not found",
+			fmt.Sprintf("systemd does not know the unit %q.", req.ID),
+		)
 		return
 	}
+
 	state := systemdUnitModel{
 		ID:              types.StringValue(req.ID),
 		Name:            types.StringValue(req.ID),
@@ -232,17 +299,24 @@ func (r *systemdUnitResource) ImportState(ctx context.Context, req resource.Impo
 	if status.CanBeEnabled() {
 		state.Enabled = types.BoolValue(status.Enabled())
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
 // apply brings the unit to the planned state. prior is nil on creation.
-func (r *systemdUnitResource) apply(ctx context.Context, plan, prior *systemdUnitModel, addWarning func(string, string)) error {
+func (r *systemdUnitResource) apply(
+	ctx context.Context,
+	plan *systemdUnitModel,
+	prior *systemdUnitModel,
+	addWarning func(string, string),
+) error {
 	name := plan.Name.ValueString()
 	if plan.DaemonReload.ValueBool() {
 		if err := r.client.Systemctl(ctx, "daemon-reload"); err != nil {
 			return err
 		}
 	}
+
 	status, err := r.client.UnitStatus(ctx, name)
 	if err != nil {
 		return err
@@ -255,20 +329,28 @@ func (r *systemdUnitResource) apply(ctx context.Context, plan, prior *systemdUni
 					return err
 				}
 			}
+
 			return r.client.Systemctl(ctx, "mask", name)
 		}
+
 		if err := r.client.Systemctl(ctx, "unmask", name); err != nil {
 			return err
 		}
+
 		if status, err = r.client.UnitStatus(ctx, name); err != nil {
 			return err
 		}
 	}
+
 	if plan.Masked.ValueBool() {
 		return nil
 	}
+
 	if !status.Exists() {
-		return fmt.Errorf("systemd does not know the unit %s; if its unit file was just written, set daemon_reload = true", name)
+		return fmt.Errorf(
+			"systemd does not know the unit %s; if its unit file was just written, set daemon_reload = true",
+			name,
+		)
 	}
 
 	if !plan.Enabled.IsNull() && plan.Enabled.ValueBool() != status.Enabled() {
@@ -277,12 +359,19 @@ func (r *systemdUnitResource) apply(ctx context.Context, plan, prior *systemdUni
 			if plan.Enabled.ValueBool() {
 				command = "enable"
 			}
+
 			if err := r.client.Systemctl(ctx, command, name); err != nil {
 				return err
 			}
 		} else {
-			addWarning("Unit cannot be enabled or disabled",
-				fmt.Sprintf("%s is %s: systemctl enable and disable have no effect on it.", name, status.UnitFileState))
+			addWarning(
+				"Unit cannot be enabled or disabled",
+				fmt.Sprintf(
+					"%s is %s: systemctl enable and disable have no effect on it.",
+					name,
+					status.UnitFileState,
+				),
+			)
 		}
 	}
 
@@ -292,6 +381,7 @@ func (r *systemdUnitResource) apply(ctx context.Context, plan, prior *systemdUni
 		if plan.Active.ValueBool() {
 			command, started = "start", true
 		}
+
 		if err := r.client.Systemctl(ctx, command, name); err != nil {
 			return err
 		}
@@ -299,9 +389,11 @@ func (r *systemdUnitResource) apply(ctx context.Context, plan, prior *systemdUni
 
 	// A unit that was just started already runs with the new configuration.
 	running := plan.Active.ValueBool() || (plan.Active.IsNull() && status.Active())
-	triggered := len(plan.Triggers.Elements()) > 0 && (prior == nil || !plan.Triggers.Equal(prior.Triggers))
+	triggered := len(plan.Triggers.Elements()) > 0 &&
+		(prior == nil || !plan.Triggers.Equal(prior.Triggers))
 	if triggered && running && !started {
 		return r.client.Systemctl(ctx, plan.TriggerAction.ValueString(), name)
 	}
+
 	return nil
 }

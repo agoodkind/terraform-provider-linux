@@ -17,10 +17,18 @@ var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // returns the SHA-256 digest of its content. When wantSHA256 is set, a file
 // with another digest is rejected. The file is replaced atomically. The mode
 // defaults to 0644.
-func (c *Client) Download(ctx context.Context, url, p, wantSHA256 string, attrs Attributes, createParents bool) (string, error) {
+func (c *Client) Download(
+	ctx context.Context,
+	url string,
+	p string,
+	wantSHA256 string,
+	attrs Attributes,
+	createParents bool,
+) (string, error) {
 	if attrs.Mode == "" {
 		attrs.Mode = "0644"
 	}
+
 	lines := []string{
 		"set -e",
 		"p=" + q(p),
@@ -32,7 +40,9 @@ func (c *Client) Download(ctx context.Context, url, p, wantSHA256 string, attrs 
 	if createParents {
 		lines = append(lines, `mkdir -p -- "$d"`)
 	}
-	lines = append(lines,
+
+	lines = append(
+		lines,
 		// The temporary file lives next to p, so that mv is a rename.
 		`tmp=$(mktemp "$d/.terraform-provider-linux.XXXXXX")`,
 		`trap 'rm -f -- "$tmp"' EXIT`,
@@ -52,19 +62,17 @@ func (c *Client) Download(ctx context.Context, url, p, wantSHA256 string, attrs 
 		`fi`,
 	)
 	lines = append(lines, attrs.commands(`"$tmp"`)...)
-	lines = append(lines,
-		`mv -f -- "$tmp" "$p"`,
-		"trap - EXIT",
-		`echo "$sum"`,
-	)
+	lines = append(lines, `mv -f -- "$tmp" "$p"`, "trap - EXIT", `echo "$sum"`)
 	out, err := c.exec(ctx, script(lines...), nil)
 	if err != nil {
 		return "", wrap(err, "download "+url+" to", p)
 	}
+
 	sum := strings.TrimSpace(string(out))
 	if !sha256Pattern.MatchString(sum) {
 		return "", fmt.Errorf("download %s to %s: unexpected sha256sum output %q", url, p, out)
 	}
+
 	return sum, nil
 }
 
@@ -79,14 +87,25 @@ const (
 )
 
 // ArchiveFormats lists the supported archive formats.
-var ArchiveFormats = []string{FormatTar, FormatTarGz, FormatTarBz2, FormatTarXz, FormatZip, FormatGz}
+var ArchiveFormats = []string{
+	FormatTar,
+	FormatTarGz,
+	FormatTarBz2,
+	FormatTarXz,
+	FormatZip,
+	FormatGz,
+}
 
 // archiveExtensions maps file name suffixes to formats. Longer suffixes
 // come first, so that .tar.gz is not taken for .gz.
 var archiveExtensions = []struct{ suffix, format string }{
-	{".tar.gz", FormatTarGz}, {".tgz", FormatTarGz},
-	{".tar.bz2", FormatTarBz2}, {".tbz2", FormatTarBz2}, {".tbz", FormatTarBz2},
-	{".tar.xz", FormatTarXz}, {".txz", FormatTarXz},
+	{".tar.gz", FormatTarGz},
+	{".tgz", FormatTarGz},
+	{".tar.bz2", FormatTarBz2},
+	{".tbz2", FormatTarBz2},
+	{".tbz", FormatTarBz2},
+	{".tar.xz", FormatTarXz},
+	{".txz", FormatTarXz},
 	{".tar", FormatTar},
 	{".zip", FormatZip},
 	{".gz", FormatGz},
@@ -95,11 +114,13 @@ var archiveExtensions = []struct{ suffix, format string }{
 // ArchiveFormat returns the format of the archive p, from its name.
 func ArchiveFormat(p string) (string, bool) {
 	name := strings.ToLower(path.Base(p))
+
 	for _, ext := range archiveExtensions {
 		if strings.HasSuffix(name, ext.suffix) && len(name) > len(ext.suffix) {
 			return ext.format, true
 		}
 	}
+
 	return "", false
 }
 
@@ -123,6 +144,7 @@ func extractCommand(format, gzName string) (string, error) {
 		// Decompress a copy: gzip -d would delete the source.
 		return `gzip -dc < "$src" > ` + q(gzName), nil
 	}
+
 	return "", fmt.Errorf("unsupported archive format %q", format)
 }
 
@@ -131,14 +153,22 @@ func extractCommand(format, gzName string) (string, error) {
 // the archive. Files already in dest are replaced by renaming, so that
 // running programs can be upgraded. It returns the paths of the extracted
 // files, relative to dest and sorted.
-func (c *Client) ExtractArchive(ctx context.Context, src, format, dest string, stripComponents int) ([]string, error) {
+func (c *Client) ExtractArchive(
+	ctx context.Context,
+	src string,
+	format string,
+	dest string,
+	stripComponents int,
+) ([]string, error) {
 	if format == "" {
 		f, ok := ArchiveFormat(src)
 		if !ok {
 			return nil, fmt.Errorf("extract %s: unknown archive format, set it explicitly", src)
 		}
+
 		format = f
 	}
+
 	// The file in a gz archive is named after the archive.
 	gzName := path.Base(src)
 	if format == FormatGz {
@@ -146,6 +176,7 @@ func (c *Client) ExtractArchive(ctx context.Context, src, format, dest string, s
 			return nil, fmt.Errorf("extract %s: the name of a gz file must end with .gz", src)
 		}
 	}
+
 	extract, err := extractCommand(format, gzName)
 	if err != nil {
 		return nil, wrap(err, "extract", src)
@@ -175,26 +206,40 @@ for f; do
   printf '%s\0' "$rel"
 done`
 
-	out, err := c.exec(ctx, script(
-		"set -e",
-		"src="+q(src),
-		"dest="+q(dest),
-		fmt.Sprintf(`[ -f "$src" ] || { echo "$src is not a file" >&2; exit %d; }`, exitNotFound),
-		`mkdir -p -- "$dest"`,
-		`tmp=$(mktemp -d "$dest/.terraform-provider-linux.XXXXXX")`,
-		`trap 'rm -rf -- "$tmp"' EXIT`,
-		`cd "$tmp"`,
-		extract,
-		"find . ! -type d -exec sh -c "+q(move)+" sh \"$dest\" "+strconv.Itoa(stripComponents)+" {} +",
-	), nil)
+	out, err := c.exec(
+		ctx,
+		script(
+			"set -e",
+			"src="+q(src),
+			"dest="+q(dest),
+			fmt.Sprintf(
+				`[ -f "$src" ] || { echo "$src is not a file" >&2; exit %d; }`,
+				exitNotFound,
+			),
+			`mkdir -p -- "$dest"`,
+			`tmp=$(mktemp -d "$dest/.terraform-provider-linux.XXXXXX")`,
+			`trap 'rm -rf -- "$tmp"' EXIT`,
+			`cd "$tmp"`,
+			extract,
+			"find . ! -type d -exec sh -c "+q(move)+" sh \"$dest\" "+strconv.Itoa(
+				stripComponents,
+			)+" {} +",
+		),
+		nil,
+	)
 	if err != nil {
 		return nil, wrap(err, "extract", src)
 	}
 
 	files := splitNul(out)
 	if len(files) == 0 {
-		return nil, fmt.Errorf("extract %s: no file to extract (strip_components = %d)", src, stripComponents)
+		return nil, fmt.Errorf(
+			"extract %s: no file to extract (strip_components = %d)",
+			src,
+			stripComponents,
+		)
 	}
+
 	return files, nil
 }
 
@@ -203,41 +248,54 @@ done`
 func splitNul(out []byte) []string {
 	seen := map[string]bool{}
 	var list []string
+
 	for _, b := range bytes.Split(out, []byte{0}) {
 		if s := string(b); s != "" && !seen[s] {
 			seen[s] = true
 			list = append(list, s)
 		}
 	}
+
 	sort.Strings(list)
+
 	return list
 }
 
 // checkRelative reports whether rel is a path the provider may manage
 // under a directory: relative, canonical and inside it.
 func checkRelative(rel string) error {
-	if rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
+	if rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel || rel == ".." ||
+		strings.HasPrefix(rel, "../") {
 		return fmt.Errorf("invalid relative path %q", rel)
 	}
+
 	return nil
 }
 
 // MissingFiles returns the files, relative to dir, that do not exist.
 func (c *Client) MissingFiles(ctx context.Context, dir string, files []string) ([]string, error) {
 	lines := []string{fmt.Sprintf("cd %s 2>/dev/null || exit %d", q(dir), exitNotFound)}
+
 	for _, f := range files {
 		if err := checkRelative(f); err != nil {
 			return nil, wrap(err, "check files in", dir)
 		}
-		lines = append(lines, fmt.Sprintf("[ -e %[1]s ] || [ -L %[1]s ] || printf '%%s\\0' %[1]s", q(f)))
+
+		lines = append(
+			lines,
+			fmt.Sprintf("[ -e %[1]s ] || [ -L %[1]s ] || printf '%%s\\0' %[1]s", q(f)),
+		)
 	}
+
 	out, err := c.exec(ctx, script(lines...), nil)
 	if IsNotExist(err) {
 		return files, nil
 	}
+
 	if err != nil {
 		return nil, wrap(err, "check files in", dir)
 	}
+
 	return splitNul(out), nil
 }
 
@@ -247,31 +305,43 @@ func (c *Client) RemoveFiles(ctx context.Context, dir string, files []string) er
 	if err := CheckPath(dir); err != nil {
 		return wrap(err, "remove files in", dir)
 	}
+
 	dirs := map[string]bool{}
 	lines := []string{"cd " + q(dir) + " 2>/dev/null || exit 0"}
+
 	for _, f := range files {
 		if err := checkRelative(f); err != nil {
 			return wrap(err, "remove files in", dir)
 		}
+
 		lines = append(lines, "rm -f -- "+q(f))
 		for d := path.Dir(f); d != "."; d = path.Dir(d) {
 			dirs[d] = true
 		}
 	}
+
 	// Deepest directories first.
 	ordered := make([]string, 0, len(dirs))
 	for d := range dirs {
 		ordered = append(ordered, d)
 	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if di, dj := strings.Count(ordered[i], "/"), strings.Count(ordered[j], "/"); di != dj {
-			return di > dj
-		}
-		return ordered[i] < ordered[j]
-	})
+
+	sort.Slice(
+		ordered,
+		func(i, j int) bool {
+			if di, dj := strings.Count(ordered[i], "/"), strings.Count(ordered[j], "/"); di != dj {
+				return di > dj
+			}
+
+			return ordered[i] < ordered[j]
+		},
+	)
+
 	for _, d := range ordered {
 		lines = append(lines, "rmdir -- "+q(d)+" 2>/dev/null || true")
 	}
+
 	_, err := c.exec(ctx, script(lines...), nil)
+
 	return wrap(err, "remove files in", dir)
 }

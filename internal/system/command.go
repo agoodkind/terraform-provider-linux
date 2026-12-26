@@ -39,15 +39,20 @@ $__terraform_script"`
 // *transport.ExitError, along with the result.
 func (c *Client) RunCommand(ctx context.Context, cmd Command) (*transport.Result, error) {
 	var b strings.Builder
+
 	for _, name := range slices.Sorted(maps.Keys(cmd.Env)) {
 		if !ValidEnvName(name) {
 			return nil, fmt.Errorf("invalid environment variable name %q", name)
 		}
+
 		fmt.Fprintf(&b, "%s=%s; export %s\n", name, q(cmd.Env[name]), name)
 	}
+
 	if cmd.Dir != "" {
 		fmt.Fprintf(&b, "cd -- %s || exit\n", q(cmd.Dir))
 	}
+
 	b.WriteString(cmd.Script)
+
 	return c.Run(ctx, commandWrapper, strings.NewReader(b.String()))
 }

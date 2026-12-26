@@ -43,12 +43,21 @@ func (c *Client) String() string {
 }
 
 // Run executes a user-provided script as is.
-func (c *Client) Run(ctx context.Context, script string, stdin io.Reader) (*transport.Result, error) {
-	tflog.Trace(ctx, "running script", map[string]any{"target": c.runner.String(), "script": script})
+func (c *Client) Run(
+	ctx context.Context,
+	script string,
+	stdin io.Reader,
+) (*transport.Result, error) {
+	tflog.Trace(
+		ctx,
+		"running script",
+		map[string]any{"target": c.runner.String(), "script": script},
+	)
 	res, err := c.runner.Run(ctx, script, stdin)
 	if err == nil {
 		tflog.Trace(ctx, "script succeeded", map[string]any{"target": c.runner.String()})
 	}
+
 	return res, err
 }
 
@@ -59,8 +68,10 @@ func (c *Client) exec(ctx context.Context, script string, stdin io.Reader) ([]by
 		if code, ok := transport.ExitCode(err); ok && code == exitNotFound {
 			return nil, fs.ErrNotExist
 		}
+
 		return nil, err
 	}
+
 	return res.Stdout, nil
 }
 
@@ -71,6 +82,7 @@ func (c *Client) lock(key string) func() {
 	value, _ := c.locks.LoadOrStore(key, &sync.Mutex{})
 	mu, _ := value.(*sync.Mutex)
 	mu.Lock()
+
 	return mu.Unlock
 }
 
@@ -93,5 +105,6 @@ func wrap(err error, op, target string) error {
 	if err == nil {
 		return nil
 	}
+
 	return fmt.Errorf("%s %s: %w", op, target, err)
 }

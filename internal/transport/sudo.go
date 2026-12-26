@@ -20,6 +20,7 @@ func NewSudo(inner Runner, password string) (*Sudo, error) {
 	if strings.ContainsAny(password, "\r\n") {
 		return nil, errors.New("sudo password must not contain line breaks")
 	}
+
 	return &Sudo{inner: inner, password: password}, nil
 }
 
@@ -27,12 +28,15 @@ func (s *Sudo) Run(ctx context.Context, script string, stdin io.Reader) (*Result
 	if s.password == "" {
 		return s.inner.Run(ctx, "exec sudo -n -- /bin/sh -c "+Quote(script), stdin)
 	}
+
 	if stdin == nil {
 		stdin = strings.NewReader("")
 	}
+
 	// The password travels on stdin, never on a command line, where any
 	// user of the host could read it.
 	stdin = io.MultiReader(strings.NewReader(s.password+"\n"), stdin)
+
 	return s.inner.Run(ctx, fmt.Sprintf(sudoPasswordScript, Quote(script)), stdin)
 }
 

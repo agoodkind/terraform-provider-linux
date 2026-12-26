@@ -19,11 +19,13 @@ func split(content string) lines {
 	if content == "" {
 		return lines{eol: true}
 	}
+
 	items := strings.Split(content, "\n")
 	eol := items[len(items)-1] == ""
 	if eol {
 		items = items[:len(items)-1]
 	}
+
 	return lines{items: items, eol: eol}
 }
 
@@ -31,10 +33,12 @@ func (l lines) String() string {
 	if len(l.items) == 0 {
 		return ""
 	}
+
 	s := strings.Join(l.items, "\n")
 	if l.eol {
 		s += "\n"
 	}
+
 	return s
 }
 
@@ -43,6 +47,7 @@ func (l *lines) insert(i int, items ...string) {
 		// Appending: the previous last line needs its newline back.
 		l.eol = true
 	}
+
 	l.items = append(l.items[:i], append(items, l.items[i:]...)...)
 }
 
@@ -52,6 +57,7 @@ func (l lines) index(line string) int {
 			return i
 		}
 	}
+
 	return -1
 }
 
@@ -61,6 +67,7 @@ func (l lines) firstMatch(re *regexp.Regexp) int {
 			return i
 		}
 	}
+
 	return -1
 }
 
@@ -70,6 +77,7 @@ func (l lines) lastMatch(re *regexp.Regexp) int {
 			return i
 		}
 	}
+
 	return -1
 }
 
@@ -89,11 +97,13 @@ func (p Position) index(l lines) int {
 			return i
 		}
 	}
+
 	if p.After != nil {
 		if i := l.lastMatch(p.After); i >= 0 {
 			return i + 1
 		}
 	}
+
 	return len(l.items)
 }
 
@@ -116,6 +126,7 @@ func (s Line) Present(content string) bool {
 			return l.items[i] == s.Line
 		}
 	}
+
 	return l.index(s.Line) >= 0
 }
 
@@ -128,10 +139,13 @@ func (s Line) Ensure(content string) string {
 			return l.String()
 		}
 	}
+
 	if l.index(s.Line) >= 0 {
 		return content
 	}
+
 	l.insert(s.Position.index(l), s.Line)
+
 	return l.String()
 }
 
@@ -143,13 +157,16 @@ func (s Line) Remove(content string) string {
 // RemoveLines returns content without the lines for which drop is true.
 func RemoveLines(content string, drop func(string) bool) string {
 	l := split(content)
+
 	kept := l.items[:0]
 	for _, item := range l.items {
 		if !drop(item) {
 			kept = append(kept, item)
 		}
 	}
+
 	l.items = kept
+
 	return l.String()
 }
 
@@ -169,11 +186,13 @@ func (b Block) find(l lines) (int, int) {
 	if begin < 0 {
 		return -1, -1
 	}
+
 	for i := begin + 1; i < len(l.items); i++ {
 		if l.items[i] == b.End {
 			return begin, i
 		}
 	}
+
 	return -1, -1
 }
 
@@ -184,7 +203,9 @@ func (b Block) Find(content string) (string, bool) {
 	if begin < 0 {
 		return "", false
 	}
+
 	inner := lines{items: l.items[begin+1 : end], eol: true}
+
 	return inner.String(), true
 }
 
@@ -197,7 +218,9 @@ func (b Block) Ensure(content string) string {
 		l.items = append(l.items[:begin], append(block, l.items[end+1:]...)...)
 		return l.String()
 	}
+
 	l.insert(b.Position.index(l), block...)
+
 	return l.String()
 }
 
@@ -208,7 +231,9 @@ func (b Block) Remove(content string) string {
 	if begin < 0 {
 		return content
 	}
+
 	l.items = append(l.items[:begin], l.items[end+1:]...)
+
 	return l.String()
 }
 

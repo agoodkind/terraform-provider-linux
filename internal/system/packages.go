@@ -45,15 +45,22 @@ func (c *Client) PackageManager(ctx context.Context) (string, error) {
 	if c.packageManager != "" {
 		return c.packageManager, nil
 	}
+
 	out, err := c.exec(ctx, detectPackageManager, nil)
 	if err != nil {
 		return "", fmt.Errorf("detecting the package manager: %w", err)
 	}
+
 	pm := strings.TrimSpace(string(out))
 	if pm == "none" {
-		return "", fmt.Errorf("no supported package manager found: expected one of %s", strings.Join(PackageManagers, ", "))
+		return "", fmt.Errorf(
+			"no supported package manager found: expected one of %s",
+			strings.Join(PackageManagers, ", "),
+		)
 	}
+
 	c.packageManager = pm
+
 	return pm, nil
 }
 
@@ -63,10 +70,12 @@ func (c *Client) Package(ctx context.Context, name string) (string, error) {
 	if !ValidPackageName(name) {
 		return "", fmt.Errorf("invalid package name %q", name)
 	}
+
 	pm, err := c.PackageManager(ctx)
 	if err != nil {
 		return "", err
 	}
+
 	var query string
 	switch pm {
 	case "apt":
@@ -81,11 +90,14 @@ printf '%s\n' "$out" | awk -F '\t' '$1 ~ / installed$/ { print $2; found = 1; ex
 		query = `out=$(pacman -Q "$n" 2>/dev/null) || exit 44
 printf '%s\n' "${out#* }"`
 	}
+
 	out, err := c.exec(ctx, script("n="+q(name), query), nil)
 	if err != nil {
 		return "", wrap(err, "query package", name)
 	}
+
 	version, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+
 	return version, nil
 }
 
@@ -95,9 +107,11 @@ func (c *Client) InstallPackage(ctx context.Context, name, version string) error
 	if !ValidPackageName(name) {
 		return fmt.Errorf("invalid package name %q", name)
 	}
+
 	if version != "" && !ValidPackageVersion(version) {
 		return fmt.Errorf("invalid package version %q", version)
 	}
+
 	pm, err := c.PackageManager(ctx)
 	if err != nil {
 		return err
@@ -111,6 +125,7 @@ func (c *Client) InstallPackage(ctx context.Context, name, version string) error
 		if version != "" {
 			spec, extra = name+"="+version, " --allow-downgrades"
 		}
+
 		install := aptGet + extra + " install " + q(spec)
 		// A fresh host may not have package lists yet.
 		cmd = "export DEBIAN_FRONTEND=noninteractive\n" + install + " || { " + aptGet + " update && " + install + "; }"
@@ -119,6 +134,7 @@ func (c *Client) InstallPackage(ctx context.Context, name, version string) error
 		if version != "" {
 			spec = name + "-" + version
 		}
+
 		cmd = pm + " -y install " + q(spec)
 		if version != "" {
 			cmd += " || " + pm + " -y downgrade " + q(spec)
@@ -134,14 +150,18 @@ func (c *Client) InstallPackage(ctx context.Context, name, version string) error
 		if version != "" {
 			spec = name + "=" + version
 		}
+
 		cmd = "apk add " + q(spec)
 	case "pacman":
 		if version != "" {
 			return errors.New("pacman cannot install a given version of a package")
 		}
+
 		cmd = "pacman -S --noconfirm --needed " + q(name)
 	}
+
 	_, err = c.exec(ctx, cmd, nil)
+
 	return wrap(err, "install package", name)
 }
 
@@ -154,6 +174,7 @@ func (c *Client) RemovePackage(ctx context.Context, name string) error {
 	if !ValidPackageName(name) {
 		return fmt.Errorf("invalid package name %q", name)
 	}
+
 	pm, err := c.PackageManager(ctx)
 	if err != nil {
 		return err
@@ -173,6 +194,8 @@ func (c *Client) RemovePackage(ctx context.Context, name string) error {
 	case "pacman":
 		cmd = "pacman -R --noconfirm " + q(name)
 	}
+
 	_, err = c.exec(ctx, cmd, nil)
+
 	return wrap(err, "remove package", name)
 }

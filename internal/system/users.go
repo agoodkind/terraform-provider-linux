@@ -36,17 +36,24 @@ func (c *Client) User(ctx context.Context, name string) (*User, error) {
 	if !ValidAccountName(name) {
 		return nil, fmt.Errorf("invalid user name %q", name)
 	}
-	out, err := c.exec(ctx, script(
-		"n="+q(name),
-		`line=$(getent passwd "$n") || exit 44`,
-		`printf '%s\n' "$line"`,
-		`id -gn "$n"`,
-		`id -Gn "$n"`,
-	), nil)
+
+	out, err := c.exec(
+		ctx,
+		script(
+			"n="+q(name),
+			`line=$(getent passwd "$n") || exit 44`,
+			`printf '%s\n' "$line"`,
+			`id -gn "$n"`,
+			`id -Gn "$n"`,
+		),
+		nil,
+	)
 	if err != nil {
 		return nil, wrap(err, "look up user", name)
 	}
+
 	user, err := parseUser(string(out))
+
 	return user, wrap(err, "look up user", name)
 }
 
@@ -55,10 +62,12 @@ func parseUser(out string) (*User, error) {
 	if len(lines) != 3 {
 		return nil, fmt.Errorf("unexpected output %q", out)
 	}
+
 	fields := strings.Split(lines[0], ":")
 	if len(fields) != 7 {
 		return nil, fmt.Errorf("unexpected passwd entry %q", lines[0])
 	}
+
 	user := &User{
 		Name:    fields[0],
 		UID:     fields[2],
@@ -74,7 +83,9 @@ func parseUser(out string) (*User, error) {
 			user.Groups = append(user.Groups, group)
 		}
 	}
+
 	slices.Sort(user.Groups)
+
 	return user, nil
 }
 
@@ -93,33 +104,49 @@ type UserOptions struct {
 
 func (o UserOptions) args() []string {
 	var args []string
+
 	for _, opt := range []struct{ flag, value string }{
-		{"-u", o.UID}, {"-g", o.Group}, {"-c", o.Comment}, {"-d", o.Home}, {"-s", o.Shell},
+		{"-u", o.UID},
+		{"-g", o.Group},
+		{"-c", o.Comment},
+		{"-d", o.Home},
+		{"-s", o.Shell},
 	} {
 		if opt.value != "" {
 			args = append(args, opt.flag, opt.value)
 		}
 	}
+
 	if o.SetGroups {
 		args = append(args, "-G", strings.Join(o.Groups, ","))
 	}
+
 	return args
 }
 
 // CreateUser creates a user account with useradd.
-func (c *Client) CreateUser(ctx context.Context, name string, o UserOptions, system, createHome bool) error {
+func (c *Client) CreateUser(
+	ctx context.Context,
+	name string,
+	o UserOptions,
+	system bool,
+	createHome bool,
+) error {
 	// A new user has no supplementary groups unless some are given.
 	o.SetGroups = len(o.Groups) > 0
 	args := append([]string{"useradd"}, o.args()...)
 	if system {
 		args = append(args, "-r")
 	}
+
 	if createHome {
 		args = append(args, "-m")
 	} else {
 		args = append(args, "-M")
 	}
+
 	_, err := c.exec(ctx, "exec "+transport.Join(append(args, name)...), nil)
+
 	return wrap(err, "create user", name)
 }
 
@@ -129,7 +156,13 @@ func (c *Client) ModifyUser(ctx context.Context, name string, o UserOptions) err
 	if len(args) == 0 {
 		return nil
 	}
-	_, err := c.exec(ctx, "exec "+transport.Join(append(append([]string{"usermod"}, args...), name)...), nil)
+
+	_, err := c.exec(
+		ctx,
+		"exec "+transport.Join(append(append([]string{"usermod"}, args...), name)...),
+		nil,
+	)
+
 	return wrap(err, "modify user", name)
 }
 
@@ -139,7 +172,9 @@ func (c *Client) SetPasswordHash(ctx context.Context, name, hash string) error {
 	if strings.ContainsAny(hash, ":\n") {
 		return fmt.Errorf("set password of %s: invalid hash", name)
 	}
+
 	_, err := c.exec(ctx, "exec chpasswd -e", strings.NewReader(name+":"+hash+"\n"))
+
 	return wrap(err, "set password of", name)
 }
 
@@ -150,7 +185,9 @@ func (c *Client) DeleteUser(ctx context.Context, name string, removeHome bool) e
 	if removeHome {
 		args = append(args, "-r")
 	}
+
 	_, err := c.exec(ctx, "exec "+transport.Join(append(args, name)...), nil)
+
 	return wrap(err, "delete user", name)
 }
 
@@ -166,11 +203,14 @@ func (c *Client) Group(ctx context.Context, name string) (*Group, error) {
 	if !ValidAccountName(name) {
 		return nil, fmt.Errorf("invalid group name %q", name)
 	}
+
 	out, err := c.exec(ctx, script("n="+q(name), `getent group "$n" || exit 44`), nil)
 	if err != nil {
 		return nil, wrap(err, "look up group", name)
 	}
+
 	group, err := parseGroup(string(out))
+
 	return group, wrap(err, "look up group", name)
 }
 
@@ -180,10 +220,12 @@ func parseGroup(out string) (*Group, error) {
 	if len(fields) != 4 {
 		return nil, fmt.Errorf("unexpected group entry %q", line)
 	}
+
 	group := &Group{Name: fields[0], GID: fields[2], Members: []string{}}
 	if fields[3] != "" {
 		group.Members = strings.Split(fields[3], ",")
 	}
+
 	return group, nil
 }
 
@@ -193,10 +235,13 @@ func (c *Client) CreateGroup(ctx context.Context, name, gid string, system bool)
 	if gid != "" {
 		args = append(args, "-g", gid)
 	}
+
 	if system {
 		args = append(args, "-r")
 	}
+
 	_, err := c.exec(ctx, "exec "+transport.Join(append(args, name)...), nil)
+
 	return wrap(err, "create group", name)
 }
 

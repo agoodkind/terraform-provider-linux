@@ -46,11 +46,19 @@ type archiveExtractModel struct {
 	Files           types.List   `tfsdk:"files"`
 }
 
-func (r *archiveExtractResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *archiveExtractResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_archive_extract"
 }
 
-func (r *archiveExtractResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *archiveExtractResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Extracts an archive that is on the host, such as one fetched with `linux_download`, into a directory. " +
 			"Files already in the directory are replaced, even running programs. Destroying the resource removes the extracted files, and the directories they leave empty, but not the destination directory. " +
@@ -75,9 +83,14 @@ func (r *archiveExtractResource) Schema(_ context.Context, _ resource.SchemaRequ
 			},
 			"format": schema.StringAttribute{
 				Optional: true,
-				MarkdownDescription: "Format of the archive: " + strings.Join(quoteAll(system.ArchiveFormats), ", ") +
+				MarkdownDescription: "Format of the archive: " + strings.Join(
+					quoteAll(system.ArchiveFormats),
+					", ",
+				) +
 					". A `gz` file holds a single file, extracted under the name of the archive without `.gz`. Defaults to the format given by the extension of `source`.",
-				Validators:    []validator.String{stringvalidator.OneOf(system.ArchiveFormats...)},
+				Validators: []validator.String{
+					stringvalidator.OneOf(system.ArchiveFormats...),
+				},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"strip_components": schema.Int64Attribute{
@@ -103,35 +116,64 @@ func (r *archiveExtractResource) Schema(_ context.Context, _ resource.SchemaRequ
 	}
 }
 
-func (r *archiveExtractResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *archiveExtractResource) ValidateConfig(
+	ctx context.Context,
+	req resource.ValidateConfigRequest,
+	resp *resource.ValidateConfigResponse,
+) {
 	var m archiveExtractModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
-	if resp.Diagnostics.HasError() || !m.Format.IsNull() || m.Source.IsNull() || m.Source.IsUnknown() {
+	if resp.Diagnostics.HasError() || !m.Format.IsNull() || m.Source.IsNull() ||
+		m.Source.IsUnknown() {
 		return
 	}
+
 	if _, ok := system.ArchiveFormat(m.Source.ValueString()); !ok {
-		resp.Diagnostics.AddAttributeError(path.Root("format"), "Unknown archive format",
-			fmt.Sprintf("The format of %s cannot be told from its extension: set format to one of %s.",
-				m.Source.ValueString(), strings.Join(system.ArchiveFormats, ", ")))
+		resp.Diagnostics.AddAttributeError(
+			path.Root("format"),
+			"Unknown archive format",
+			fmt.Sprintf(
+				"The format of %s cannot be told from its extension: set format to one of %s.",
+				m.Source.ValueString(),
+				strings.Join(system.ArchiveFormats, ", "),
+			),
+		)
 	}
 }
 
-func (r *archiveExtractResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *archiveExtractResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan archiveExtractModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	src := plan.Source.ValueString()
-	files, err := r.client.ExtractArchive(ctx, src, knownString(plan.Format), plan.Destination.ValueString(), int(plan.StripComponents.ValueInt64()))
+	files, err := r.client.ExtractArchive(
+		ctx,
+		src,
+		knownString(plan.Format),
+		plan.Destination.ValueString(),
+		int(plan.StripComponents.ValueInt64()),
+	)
 	if system.IsNotExist(err) {
-		resp.Diagnostics.AddAttributeError(path.Root("source"), "Archive not found", fmt.Sprintf("%s does not exist on the host.", src))
+		resp.Diagnostics.AddAttributeError(
+			path.Root("source"),
+			"Archive not found",
+			fmt.Sprintf("%s does not exist on the host.", src),
+		)
 		return
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot extract archive", err.Error())
 		return
 	}
+
 	list, diags := types.ListValueFrom(ctx, types.StringType, files)
 	resp.Diagnostics.Append(diags...)
 	plan.ID = types.StringValue(randomID())
@@ -139,63 +181,93 @@ func (r *archiveExtractResource) Create(ctx context.Context, req resource.Create
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *archiveExtractResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *archiveExtractResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state archiveExtractModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	files := r.files(ctx, state, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	dest := state.Destination.ValueString()
 	missing, err := r.client.MissingFiles(ctx, dest, files)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read extracted files", err.Error())
 		return
 	}
+
 	if len(missing) > 0 {
-		resp.Diagnostics.AddWarning("Extracted files are missing",
-			fmt.Sprintf("%d of the files extracted into %s are missing, such as %s: the archive will be extracted again.", len(missing), dest, missing[0]))
+		resp.Diagnostics.AddWarning(
+			"Extracted files are missing",
+			fmt.Sprintf(
+				"%d of the files extracted into %s are missing, such as %s: the archive will be extracted again.",
+				len(missing),
+				dest,
+				missing[0],
+			),
+		)
 		resp.State.RemoveResource(ctx)
 	}
 }
 
 // Update is only called when nothing changed: every attribute that can be
 // configured replaces the resource.
-func (r *archiveExtractResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *archiveExtractResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan, state archiveExtractModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	plan.ID = state.ID
 	plan.Files = state.Files
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *archiveExtractResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *archiveExtractResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state archiveExtractModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	files := r.files(ctx, state, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if err := r.client.RemoveFiles(ctx, state.Destination.ValueString(), files); err != nil {
 		resp.Diagnostics.AddError("Cannot remove extracted files", err.Error())
 	}
 }
 
 // files returns the extracted files recorded in the state.
-func (r *archiveExtractResource) files(ctx context.Context, m archiveExtractModel, diags *diag.Diagnostics) []string {
+func (r *archiveExtractResource) files(
+	ctx context.Context,
+	m archiveExtractModel,
+	diags *diag.Diagnostics,
+) []string {
 	var files []string
 	if !m.Files.IsNull() && !m.Files.IsUnknown() {
 		diags.Append(m.Files.ElementsAs(ctx, &files, false)...)
 	}
+
 	return files
 }

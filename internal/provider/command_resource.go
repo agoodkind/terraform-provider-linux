@@ -45,7 +45,11 @@ type commandModel struct {
 	Output           types.String `tfsdk:"output"`
 }
 
-func (m *commandModel) command(ctx context.Context, script types.String, diags *diag.Diagnostics) system.Command {
+func (m *commandModel) command(
+	ctx context.Context,
+	script types.String,
+	diags *diag.Diagnostics,
+) system.Command {
 	return system.Command{
 		Script: script.ValueString(),
 		Env:    stringMap(ctx, m.Environment, diags),
@@ -61,11 +65,19 @@ func (m *commandModel) changed(prior *commandModel) bool {
 		!m.Triggers.Equal(prior.Triggers)
 }
 
-func (r *commandResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *commandResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_command"
 }
 
-func (r *commandResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *commandResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	const replaceDescription = "Changing it runs `update` when set, and replaces the resource otherwise."
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Runs shell scripts with `/bin/sh` when the resource is created, updated or destroyed, " +
@@ -126,135 +138,191 @@ func (r *commandResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 func updateIsNull(ctx context.Context, plan tfsdk.Plan) (bool, diag.Diagnostics) {
 	var update types.String
 	diags := plan.GetAttribute(ctx, path.Root("update"), &update)
+
 	return update.IsNull(), diags
 }
 
 func replaceUnlessUpdateString() planmodifier.String {
 	return stringplanmodifier.RequiresReplaceIf(
-		func(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+		func(
+			ctx context.Context,
+			req planmodifier.StringRequest,
+			resp *stringplanmodifier.RequiresReplaceIfFuncResponse,
+		) {
 			var diags diag.Diagnostics
 			resp.RequiresReplace, diags = updateIsNull(ctx, req.Plan)
 			resp.Diagnostics.Append(diags...)
 		},
-		"Replaces the resource unless update is set.", "Replaces the resource unless `update` is set.",
+		"Replaces the resource unless update is set.",
+		"Replaces the resource unless `update` is set.",
 	)
 }
 
 func replaceUnlessUpdateMap() planmodifier.Map {
 	return mapplanmodifier.RequiresReplaceIf(
-		func(ctx context.Context, req planmodifier.MapRequest, resp *mapplanmodifier.RequiresReplaceIfFuncResponse) {
+		func(
+			ctx context.Context,
+			req planmodifier.MapRequest,
+			resp *mapplanmodifier.RequiresReplaceIfFuncResponse,
+		) {
 			var diags diag.Diagnostics
 			resp.RequiresReplace, diags = updateIsNull(ctx, req.Plan)
 			resp.Diagnostics.Append(diags...)
 		},
-		"Replaces the resource unless update is set.", "Replaces the resource unless `update` is set.",
+		"Replaces the resource unless update is set.",
+		"Replaces the resource unless `update` is set.",
 	)
 }
 
-func (r *commandResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+func (r *commandResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
+
 	var plan, state commandModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if !plan.Update.IsNull() && plan.changed(&state) {
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("output"), types.StringUnknown())...)
+		resp.Diagnostics.Append(
+			resp.Plan.SetAttribute(ctx, path.Root("output"), types.StringUnknown())...,
+		)
 	}
 }
 
-func (r *commandResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *commandResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan commandModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	output, ok := r.run(ctx, &plan, plan.Create, "create", &resp.Diagnostics)
 	if !ok {
 		return
 	}
+
 	plan.ID = types.StringValue(randomID())
 	plan.Output = types.StringValue(output)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *commandResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *commandResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state commandModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || state.Read.IsNull() {
 		return
 	}
+
 	cmd := state.command(ctx, state.Read, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	res, err := r.client.RunCommand(ctx, cmd)
 	if _, ok := transport.ExitCode(err); ok {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if err != nil {
 		addCommandError(&resp.Diagnostics, "read script failed", res, err)
 		return
 	}
+
 	state.Output = types.StringValue(string(res.Stdout))
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *commandResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *commandResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan, state commandModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if !plan.Update.IsNull() && plan.changed(&state) {
 		output, ok := r.run(ctx, &plan, plan.Update, "update", &resp.Diagnostics)
 		if !ok {
 			return
 		}
+
 		plan.Output = types.StringValue(output)
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *commandResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *commandResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state commandModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || state.Delete.IsNull() {
 		return
 	}
+
 	cmd := state.command(ctx, state.Delete, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if res, err := r.client.RunCommand(ctx, cmd); err != nil {
 		addCommandError(&resp.Diagnostics, "delete script failed", res, err)
 	}
 }
 
 // run runs script, then read if set, and returns the output to store.
-func (r *commandResource) run(ctx context.Context, m *commandModel, script types.String, name string, diags *diag.Diagnostics) (string, bool) {
+func (r *commandResource) run(
+	ctx context.Context,
+	m *commandModel,
+	script types.String,
+	name string,
+	diags *diag.Diagnostics,
+) (string, bool) {
 	cmd := m.command(ctx, script, diags)
 	if diags.HasError() {
 		return "", false
 	}
+
 	res, err := r.client.RunCommand(ctx, cmd)
 	if err != nil {
 		addCommandError(diags, name+" script failed", res, err)
 		return "", false
 	}
+
 	if m.Read.IsNull() {
 		return string(res.Stdout), true
 	}
+
 	cmd.Script = m.Read.ValueString()
 	res, err = r.client.RunCommand(ctx, cmd)
 	if err != nil {
 		addCommandError(diags, "read script failed after "+name, res, err)
 		return "", false
 	}
+
 	return string(res.Stdout), true
 }

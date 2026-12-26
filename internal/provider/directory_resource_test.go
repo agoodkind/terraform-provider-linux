@@ -16,7 +16,8 @@ func TestAccDirectory(t *testing.T) {
 	p := testPath("a/b")
 	cleanupRemoteDir(t, path.Dir(p))
 	config := func(mode string) string {
-		return fmt.Sprintf(`
+		return fmt.Sprintf(
+			`
 resource "linux_directory" "test" {
   path          = %q
   mode          = %q
@@ -27,7 +28,10 @@ resource "linux_file" "inside" {
   path    = "${linux_directory.test.path}/file"
   content = "x"
 }
-`, p, mode)
+`,
+			p,
+			mode,
+		)
 	}
 	checkMode := func(mode string) resource.TestCheckFunc {
 		return func(*terraform.State) error {
@@ -35,27 +39,32 @@ resource "linux_file" "inside" {
 			if err != nil {
 				return err
 			}
+
 			if info.Type != system.TypeDirectory || info.Mode != mode {
 				return fmt.Errorf("%s: got %s %s", p, info.Type, info.Mode)
 			}
+
 			return nil
 		}
 	}
 
-	resource.Test(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheckLinux(t) },
-		ProtoV6ProviderFactories: testAccProviders,
-		CheckDestroy:             checkRemoteMissing(t, p),
-		Steps: []resource.TestStep{
-			{Config: config("0750"), Check: checkMode("0750")},
-			{Config: config("0700"), Check: checkMode("0700")},
-			{
-				ResourceName:            "linux_directory.test",
-				ImportState:             true,
-				ImportStateId:           p,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"force_destroy"},
+	resource.Test(
+		t,
+		resource.TestCase{
+			PreCheck:                 func() { testAccPreCheckLinux(t) },
+			ProtoV6ProviderFactories: testAccProviders,
+			CheckDestroy:             checkRemoteMissing(t, p),
+			Steps: []resource.TestStep{
+				{Config: config("0750"), Check: checkMode("0750")},
+				{Config: config("0700"), Check: checkMode("0700")},
+				{
+					ResourceName:            "linux_directory.test",
+					ImportState:             true,
+					ImportStateId:           p,
+					ImportStateVerify:       true,
+					ImportStateVerifyIgnore: []string{"force_destroy"},
+				},
 			},
 		},
-	})
+	)
 }

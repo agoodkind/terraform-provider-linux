@@ -7,9 +7,11 @@ func Quote(s string) string {
 	if s == "" {
 		return "''"
 	}
+
 	if strings.IndexFunc(s, needsQuoting) < 0 {
 		return s
 	}
+
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
@@ -19,6 +21,7 @@ func Join(args ...string) string {
 	for i, arg := range args {
 		quoted[i] = Quote(arg)
 	}
+
 	return strings.Join(quoted, " ")
 }
 
@@ -27,5 +30,6 @@ func needsQuoting(r rune) bool {
 	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 		return false
 	}
+
 	return !strings.ContainsRune("@%_-+:,./", r)
 }

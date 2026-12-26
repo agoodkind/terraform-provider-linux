@@ -56,6 +56,7 @@ func (m *fileLineModel) lineValue() string {
 	if m == nil {
 		return ""
 	}
+
 	return m.Line.ValueString()
 }
 
@@ -85,11 +86,19 @@ func insertPositionAttributes(what string) map[string]schema.Attribute {
 	}
 }
 
-func (r *fileLineResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *fileLineResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_file_line"
 }
 
-func (r *fileLineResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *fileLineResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	attributes := map[string]schema.Attribute{
 		"id": schema.StringAttribute{
 			Computed:            true,
@@ -106,7 +115,10 @@ func (r *fileLineResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			Required:            true,
 			MarkdownDescription: "Line that must be in the file.",
 			Validators: []validator.String{
-				stringvalidator.RegexMatches(regexp.MustCompile(`^[^\n]*$`), "must be a single line"),
+				stringvalidator.RegexMatches(
+					regexp.MustCompile(`^[^\n]*$`),
+					"must be a single line",
+				),
 			},
 		},
 		"match": schema.StringAttribute{
@@ -122,9 +134,11 @@ func (r *fileLineResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			MarkdownDescription: "Remove `line` from the file when the resource is destroyed. A line it replaced is not restored. Defaults to `true`.",
 		},
 	}
+
 	for name, attribute := range insertPositionAttributes("line") {
 		attributes[name] = attribute
 	}
+
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Ensures a line is in a file, like Ansible's `lineinfile`: the last line matching `match` is replaced, " +
 			"or the line is inserted. Other lines are left untouched. When the line is no longer there, Terraform plans to add it again.",
@@ -132,64 +146,94 @@ func (r *fileLineResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	}
 }
 
-func (r *fileLineResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *fileLineResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan fileLineModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if !r.ensure(ctx, &plan, nil, resp.Diagnostics.AddError) {
 		return
 	}
+
 	plan.ID = types.StringValue(randomID())
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *fileLineResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *fileLineResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state fileLineModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	content, err := r.client.ReadFile(ctx, state.Path.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
 		return
 	}
+
 	if !state.spec().Present(string(content)) {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *fileLineResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *fileLineResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan, state fileLineModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if !r.ensure(ctx, &plan, &state, resp.Diagnostics.AddError) {
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *fileLineResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *fileLineResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state fileLineModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || !state.RemoveOnDestroy.ValueBool() {
 		return
 	}
+
 	spec := state.spec()
-	_, err := r.client.EditFile(ctx, state.Path.ValueString(), nil, func(content []byte) ([]byte, error) {
-		return []byte(spec.Remove(string(content))), nil
-	})
+	_, err := r.client.EditFile(
+		ctx,
+		state.Path.ValueString(),
+		nil,
+		func(content []byte) ([]byte, error) {
+			return []byte(spec.Remove(string(content))), nil
+		},
+	)
 	if err != nil && !system.IsNotExist(err) {
 		resp.Diagnostics.AddError("Cannot remove line", err.Error())
 	}
@@ -197,25 +241,38 @@ func (r *fileLineResource) Delete(ctx context.Context, req resource.DeleteReques
 
 // ensure puts the line in the file. When the line changes, the previous
 // one, from prior, is removed first.
-func (r *fileLineResource) ensure(ctx context.Context, plan, prior *fileLineModel, addError func(string, string)) bool {
+func (r *fileLineResource) ensure(
+	ctx context.Context,
+	plan *fileLineModel,
+	prior *fileLineModel,
+	addError func(string, string),
+) bool {
 	var create *system.Attributes
 	if plan.Create.ValueBool() {
 		create = &system.Attributes{Mode: "0644"}
 	}
+
 	spec := plan.spec()
-	_, err := r.client.EditFile(ctx, plan.Path.ValueString(), create, func(content []byte) ([]byte, error) {
-		text := string(content)
-		// A previous line that match selects is replaced in place by Ensure;
-		// any other one is removed.
-		if previous := prior.lineValue(); previous != "" && previous != spec.Line &&
-			(spec.Match == nil || !spec.Match.MatchString(previous)) {
-			text = prior.spec().Remove(text)
-		}
-		return []byte(spec.Ensure(text)), nil
-	})
+	_, err := r.client.EditFile(
+		ctx,
+		plan.Path.ValueString(),
+		create,
+		func(content []byte) ([]byte, error) {
+			text := string(content)
+			// A previous line that match selects is replaced in place by Ensure;
+			// any other one is removed.
+			if previous := prior.lineValue(); previous != "" && previous != spec.Line &&
+				(spec.Match == nil || !spec.Match.MatchString(previous)) {
+				text = prior.spec().Remove(text)
+			}
+
+			return []byte(spec.Ensure(text)), nil
+		},
+	)
 	if err != nil {
 		addError("Cannot edit file", err.Error())
 		return false
 	}
+
 	return true
 }

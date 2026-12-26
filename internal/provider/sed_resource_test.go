@@ -15,33 +15,60 @@ func TestAccSed(t *testing.T) {
 	writeSSHDConfig(t, p)
 
 	config := func(value string) string {
-		return fmt.Sprintf(`
+		return fmt.Sprintf(
+			`
 resource "linux_sed" "test" {
   path        = %q
   expressions = ["s/^#?PermitRootLogin .*/PermitRootLogin %s/"]
   extended    = true
 }
-`, p, value)
+`,
+			p,
+			value,
+		)
 	}
 
-	resource.Test(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheckLinux(t) },
-		ProtoV6ProviderFactories: testAccProviders,
-		Steps: []resource.TestStep{
-			{
-				Config: config("no"),
-				Check:  checkRemoteFile(t, p, strings.Replace(testSSHDConfig, "PermitRootLogin yes", "PermitRootLogin no", 1), "0640"),
-			},
-			{
-				Config: config("prohibit-password"),
-				Check:  checkRemoteFile(t, p, strings.Replace(testSSHDConfig, "PermitRootLogin yes", "PermitRootLogin prohibit-password", 1), "0640"),
-			},
-			{
-				PreConfig:          func() { writeSSHDConfig(t, p) },
-				Config:             config("prohibit-password"),
-				PlanOnly:           true,
-				ExpectNonEmptyPlan: true,
+	resource.Test(
+		t,
+		resource.TestCase{
+			PreCheck:                 func() { testAccPreCheckLinux(t) },
+			ProtoV6ProviderFactories: testAccProviders,
+			Steps: []resource.TestStep{
+				{
+					Config: config("no"),
+					Check: checkRemoteFile(
+						t,
+						p,
+						strings.Replace(
+							testSSHDConfig,
+							"PermitRootLogin yes",
+							"PermitRootLogin no",
+							1,
+						),
+						"0640",
+					),
+				},
+				{
+					Config: config("prohibit-password"),
+					Check: checkRemoteFile(
+						t,
+						p,
+						strings.Replace(
+							testSSHDConfig,
+							"PermitRootLogin yes",
+							"PermitRootLogin prohibit-password",
+							1,
+						),
+						"0640",
+					),
+				},
+				{
+					PreConfig:          func() { writeSSHDConfig(t, p) },
+					Config:             config("prohibit-password"),
+					PlanOnly:           true,
+					ExpectNonEmptyPlan: true,
+				},
 			},
 		},
-	})
+	)
 }

@@ -18,10 +18,14 @@ func main() {
 	flag.BoolVar(&debug, "debug", false, "run the provider with support for debuggers like delve")
 	flag.Parse()
 
-	err := providerserver.Serve(context.Background(), provider.New(version), providerserver.ServeOpts{
-		Address: "registry.tf.infra.goodkind.io/goodkind/linux",
-		Debug:   debug,
-	})
+	err := providerserver.Serve(
+		context.Background(),
+		provider.New(version),
+		providerserver.ServeOpts{
+			Address: "registry.tf.infra.goodkind.io/goodkind/linux",
+			Debug:   debug,
+		},
+	)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -38,11 +38,19 @@ type symlinkModel struct {
 	CreateParents types.Bool   `tfsdk:"create_parents"`
 }
 
-func (r *symlinkResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *symlinkResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_symlink"
 }
 
-func (r *symlinkResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *symlinkResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a symbolic link. A file or link already at `path` is replaced, a directory is not.",
 		Attributes: map[string]schema.Attribute{
@@ -72,92 +80,143 @@ func (r *symlinkResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	}
 }
 
-func (r *symlinkResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *symlinkResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan symlinkModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.client.Symlink(ctx, plan.Target.ValueString(), plan.Path.ValueString(), plan.CreateParents.ValueBool()); err != nil {
+
+	if err := r.client.Symlink(
+		ctx,
+		plan.Target.ValueString(),
+		plan.Path.ValueString(),
+		plan.CreateParents.ValueBool(),
+	); err != nil {
 		resp.Diagnostics.AddError("Cannot create link", err.Error())
 		return
 	}
+
 	plan.ID = plan.Path
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *symlinkResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *symlinkResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state symlinkModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	p := state.Path.ValueString()
 	info, err := r.client.Stat(ctx, p)
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read link", err.Error())
 		return
 	}
+
 	if info.Type != system.TypeSymlink {
-		resp.Diagnostics.AddWarning("Not a symbolic link", fmt.Sprintf("%s is a %s, it will be replaced by a link.", p, info.Type))
+		resp.Diagnostics.AddWarning(
+			"Not a symbolic link",
+			fmt.Sprintf("%s is a %s, it will be replaced by a link.", p, info.Type),
+		)
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
+
 	target, err := r.client.Readlink(ctx, p)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read link", err.Error())
 		return
 	}
+
 	state.ID = state.Path
 	state.Target = types.StringValue(target)
 	if state.CreateParents.IsNull() {
 		state.CreateParents = types.BoolValue(true)
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *symlinkResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *symlinkResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan symlinkModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.client.Symlink(ctx, plan.Target.ValueString(), plan.Path.ValueString(), plan.CreateParents.ValueBool()); err != nil {
+
+	if err := r.client.Symlink(
+		ctx,
+		plan.Target.ValueString(),
+		plan.Path.ValueString(),
+		plan.CreateParents.ValueBool(),
+	); err != nil {
 		resp.Diagnostics.AddError("Cannot update link", err.Error())
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *symlinkResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *symlinkResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state symlinkModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	p := state.Path.ValueString()
 	// Only delete what is still a link.
 	info, err := r.client.Stat(ctx, p)
 	if system.IsNotExist(err) || (err == nil && info.Type != system.TypeSymlink) {
 		return
 	}
+
 	if err == nil {
 		err = r.client.Remove(ctx, p)
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot delete link", err.Error())
 	}
 }
 
-func (r *symlinkResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *symlinkResource) ImportState(
+	ctx context.Context,
+	req resource.ImportStateRequest,
+	resp *resource.ImportStateResponse,
+) {
 	if err := system.CheckPath(req.ID); err != nil {
-		resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("The ID must be the path of the link: %q %s.", req.ID, err))
+		resp.Diagnostics.AddError(
+			"Invalid import ID",
+			fmt.Sprintf("The ID must be the path of the link: %q %s.", req.ID, err),
+		)
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("path"), req.ID)...)
 }

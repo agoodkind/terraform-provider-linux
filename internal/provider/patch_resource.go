@@ -38,11 +38,19 @@ type patchModel struct {
 	RevertOnDestroy types.Bool   `tfsdk:"revert_on_destroy"`
 }
 
-func (r *patchResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *patchResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_patch"
 }
 
-func (r *patchResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *patchResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Applies a unified diff to an existing file, and reverts it on destroy. " +
 			"The diff is applied by the provider, so the host does not need `patch`. Hunks must match exactly, " +
@@ -74,41 +82,60 @@ func (r *patchResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	}
 }
 
-func (r *patchResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *patchResource) ValidateConfig(
+	ctx context.Context,
+	req resource.ValidateConfigRequest,
+	resp *resource.ValidateConfigResponse,
+) {
 	var diff types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("patch"), &diff)...)
 	if diff.IsNull() || diff.IsUnknown() {
 		return
 	}
+
 	if _, err := patch.Parse(diff.ValueString()); err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("patch"), "Invalid patch", err.Error())
 	}
 }
 
-func (r *patchResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *patchResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan patchModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	p, err := patch.Parse(plan.Patch.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("patch"), "Invalid patch", err.Error())
 		return
 	}
+
 	file := plan.Path.ValueString()
-	_, err = r.client.EditFile(ctx, file, nil, func(content []byte) ([]byte, error) {
-		switch patch.Check(string(content), p) {
-		case patch.Applied:
-			return content, nil
-		case patch.Applicable:
-			patched, err := patch.Apply(string(content), p, false)
-			return []byte(patched), err
-		default:
-			_, err := patch.Apply(string(content), p, false)
-			return nil, fmt.Errorf("the patch can neither be applied nor is it already applied: %w", err)
-		}
-	})
+	_, err = r.client.EditFile(
+		ctx,
+		file,
+		nil,
+		func(content []byte) ([]byte, error) {
+			switch patch.Check(string(content), p) {
+			case patch.Applied:
+				return content, nil
+			case patch.Applicable:
+				patched, err := patch.Apply(string(content), p, false)
+				return []byte(patched), err
+			default:
+				_, err := patch.Apply(string(content), p, false)
+				return nil, fmt.Errorf(
+					"the patch can neither be applied nor is it already applied: %w",
+					err,
+				)
+			}
+		},
+	)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot apply patch", err.Error())
 		return
@@ -118,67 +145,95 @@ func (r *patchResource) Create(ctx context.Context, req resource.CreateRequest, 
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *patchResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *patchResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state patchModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	p, err := patch.Parse(state.Patch.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid patch in state", err.Error())
 		return
 	}
+
 	content, err := r.client.ReadFile(ctx, state.Path.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read patched file", err.Error())
 		return
 	}
+
 	if patch.Check(string(content), p) != patch.Applied {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *patchResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *patchResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	// Only revert_on_destroy can change without replacing the resource.
 	var plan patchModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *patchResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *patchResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state patchModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || !state.RevertOnDestroy.ValueBool() {
 		return
 	}
+
 	p, err := patch.Parse(state.Patch.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid patch in state", err.Error())
 		return
 	}
+
 	file := state.Path.ValueString()
 	reverted := false
-	_, err = r.client.EditFile(ctx, file, nil, func(content []byte) ([]byte, error) {
-		if patch.Check(string(content), p) != patch.Applied {
-			return content, nil
-		}
-		reverted = true
-		original, err := patch.Apply(string(content), p, true)
-		return []byte(original), err
-	})
+	_, err = r.client.EditFile(
+		ctx,
+		file,
+		nil,
+		func(content []byte) ([]byte, error) {
+			if patch.Check(string(content), p) != patch.Applied {
+				return content, nil
+			}
+
+			reverted = true
+			original, err := patch.Apply(string(content), p, true)
+
+			return []byte(original), err
+		},
+	)
 	switch {
 	case system.IsNotExist(err):
 	case err != nil:
 		resp.Diagnostics.AddError("Cannot revert patch", err.Error())
 	case !reverted:
-		resp.Diagnostics.AddWarning("Patch not reverted",
-			fmt.Sprintf("%s no longer contains the patch, it was left untouched.", file))
+		resp.Diagnostics.AddWarning(
+			"Patch not reverted",
+			fmt.Sprintf("%s no longer contains the patch, it was left untouched.", file),
+		)
 	}
 }

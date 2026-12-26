@@ -28,8 +28,10 @@ var (
 	_ resource.ResourceWithImportState = (*userResource)(nil)
 )
 
-var accountNameValidator = stringvalidator.RegexMatches(regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,30}\$?$`),
-	"must be a user or group name")
+var accountNameValidator = stringvalidator.RegexMatches(
+	regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,30}\$?$`),
+	"must be a user or group name",
+)
 
 // NewUserResource returns the linux_user resource.
 func NewUserResource() resource.Resource {
@@ -57,41 +59,60 @@ type userModel struct {
 
 // options returns the settings of m that are known and differ from prior,
 // or all known settings when prior is nil.
-func (m *userModel) options(ctx context.Context, prior *userModel, diags *diag.Diagnostics) system.UserOptions {
+func (m *userModel) options(
+	ctx context.Context,
+	prior *userModel,
+	diags *diag.Diagnostics,
+) system.UserOptions {
 	var p userModel
 	isNew := prior == nil
 	if !isNew {
 		p = *prior
 	}
+
 	var o system.UserOptions
 	if isNew || !m.UID.Equal(p.UID) {
 		o.UID = knownInt64(m.UID)
 	}
+
 	if isNew || !m.Group.Equal(p.Group) {
 		o.Group = knownString(m.Group)
 	}
+
 	if isNew || !m.Comment.Equal(p.Comment) {
 		o.Comment = knownString(m.Comment)
 	}
+
 	if isNew || !m.Home.Equal(p.Home) {
 		o.Home = knownString(m.Home)
 	}
+
 	if isNew || !m.Shell.Equal(p.Shell) {
 		o.Shell = knownString(m.Shell)
 	}
+
 	if !m.Groups.IsNull() && !m.Groups.IsUnknown() && (isNew || !m.Groups.Equal(p.Groups)) {
 		o.SetGroups = true
 		diags.Append(m.Groups.ElementsAs(ctx, &o.Groups, false)...)
 		slices.Sort(o.Groups)
 	}
+
 	return o
 }
 
-func (r *userResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *userResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_user"
 }
 
-func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *userResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	computedString := func(description string) schema.StringAttribute {
 		return schema.StringAttribute{
 			Optional:            true,
@@ -123,15 +144,21 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Validators:          []validator.Int64{int64validator.AtLeast(0)},
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
-			"group":   computedString("Primary group, which must exist. Defaults to the system default, usually a group named after the user."),
+			"group": computedString(
+				"Primary group, which must exist. Defaults to the system default, usually a group named after the user.",
+			),
 			"comment": computedString("Comment (GECOS field), usually the full name."),
-			"home":    computedString("Home directory. Changing it does not move the existing one."),
-			"shell":   computedString("Login shell."),
+			"home": computedString(
+				"Home directory. Changing it does not move the existing one.",
+			),
+			"shell": computedString("Login shell."),
 			"groups": schema.SetAttribute{
 				Optional:            true,
 				ElementType:         types.StringType,
 				MarkdownDescription: "Supplementary groups, which must exist. When set, the user belongs to these groups only. Leave unset to not manage them.",
-				Validators:          []validator.Set{setvalidator.ValueStringsAre(accountNameValidator)},
+				Validators: []validator.Set{
+					setvalidator.ValueStringsAre(accountNameValidator),
+				},
 			},
 			"system": schema.BoolAttribute{
 				Optional:            true,
@@ -151,7 +178,12 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				Sensitive: true,
 				MarkdownDescription: "Password, hashed for `/etc/shadow`, such as the output of `openssl passwd -6`. It is sent on standard input. " +
 					"Changes made outside of Terraform are not detected.",
-				Validators: []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(`^[^:\n]+$`), "must be a password hash")},
+				Validators: []validator.String{
+					stringvalidator.RegexMatches(
+						regexp.MustCompile(`^[^:\n]+$`),
+						"must be a password hash",
+					),
+				},
 			},
 			"remove_home": schema.BoolAttribute{
 				Optional:            true,
@@ -163,12 +195,17 @@ func (r *userResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 	}
 }
 
-func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *userResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan userModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	name := plan.Name.ValueString()
 	options := plan.options(ctx, nil, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
@@ -178,87 +215,125 @@ func (r *userResource) Create(ctx context.Context, req resource.CreateRequest, r
 	_, err := r.client.User(ctx, name)
 	switch {
 	case system.IsNotExist(err):
-		err = r.client.CreateUser(ctx, name, options, plan.System.ValueBool(), plan.CreateHome.ValueBool())
+		err = r.client.CreateUser(
+			ctx,
+			name,
+			options,
+			plan.System.ValueBool(),
+			plan.CreateHome.ValueBool(),
+		)
 		if err == nil {
 			markCreated(ctx, resp.Private, &resp.Diagnostics)
 		}
 	case err == nil:
 		err = r.client.ModifyUser(ctx, name, options)
 	}
+
 	if err == nil && !plan.PasswordHash.IsNull() {
 		err = r.client.SetPasswordHash(ctx, name, plan.PasswordHash.ValueString())
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot create user", err.Error())
 		return
 	}
+
 	plan.ID = plan.Name
 	r.mustRefresh(ctx, &plan, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *userResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *userResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state userModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if !r.refresh(ctx, &state, &resp.Diagnostics) {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	state.ID = state.Name
 	for _, d := range []struct {
 		value *types.Bool
 		def   bool
-	}{{&state.System, false}, {&state.CreateHome, true}, {&state.RemoveHome, false}} {
+	}{
+		{&state.System, false},
+		{&state.CreateHome, true},
+		{&state.RemoveHome, false},
+	} {
 		if d.value.IsNull() {
 			*d.value = types.BoolValue(d.def)
 		}
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *userResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *userResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan, state userModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	name := plan.Name.ValueString()
 	options := plan.options(ctx, &state, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	err := r.client.ModifyUser(ctx, name, options)
 	if err == nil && !plan.PasswordHash.IsNull() && !plan.PasswordHash.Equal(state.PasswordHash) {
 		err = r.client.SetPasswordHash(ctx, name, plan.PasswordHash.ValueString())
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot update user", err.Error())
 		return
 	}
+
 	r.mustRefresh(ctx, &plan, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *userResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *userResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state userModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || !wasCreated(ctx, req.Private, &resp.Diagnostics) {
 		return
 	}
+
 	name := state.Name.ValueString()
 	if _, err := r.client.User(ctx, name); system.IsNotExist(err) {
 		return
 	}
+
 	if err := r.client.DeleteUser(ctx, name, state.RemoveHome.ValueBool()); err != nil {
 		resp.Diagnostics.AddError("Cannot delete user", err.Error())
 	}
 }
 
-func (r *userResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *userResource) ImportState(
+	ctx context.Context,
+	req resource.ImportStateRequest,
+	resp *resource.ImportStateResponse,
+) {
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), req.ID)...)
 }
@@ -270,10 +345,12 @@ func (r *userResource) refresh(ctx context.Context, m *userModel, diags *diag.Di
 	if system.IsNotExist(err) {
 		return false
 	}
+
 	if err != nil {
 		diags.AddError("Cannot read user", err.Error())
 		return true
 	}
+
 	m.UID = int64Value(user.UID)
 	m.Group = types.StringValue(user.Group)
 	m.Comment = types.StringValue(user.Comment)
@@ -284,6 +361,7 @@ func (r *userResource) refresh(ctx context.Context, m *userModel, diags *diag.Di
 		diags.Append(d...)
 		m.Groups = groups
 	}
+
 	return true
 }
 

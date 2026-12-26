@@ -34,11 +34,13 @@ func (*Local) Run(ctx context.Context, script string, stdin io.Reader) (*Result,
 	if err != nil && ctx.Err() != nil {
 		return res, ctx.Err()
 	}
+
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		res.ExitCode = exitErr.ExitCode()
 		return res, &ExitError{Result: res}
 	}
+
 	return res, err
 }
 
