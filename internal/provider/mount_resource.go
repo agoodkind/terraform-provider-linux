@@ -63,14 +63,23 @@ func (m *mountModel) id() types.String {
 	if m.FSType.ValueString() == "swap" {
 		return m.Device
 	}
+
 	return m.Path
 }
 
-func (r *mountResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *mountResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_mount"
 }
 
-func (r *mountResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *mountResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Mounts a file system, and records it in `/etc/fstab` so that it is mounted at boot, like Ansible's `mount` module. Also enables swap areas (`fstype = \"swap\"`).\n\n" +
 			"An existing fstab entry for the same mount point (or swap device) is replaced. When the file system was already mounted, or listed in fstab, before the resource was created, destroying the resource leaves it as it is; otherwise it is unmounted and removed from fstab. Mount points are created when needed and never removed.",
@@ -142,18 +151,31 @@ func (r *mountResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 	}
 }
 
-func (r *mountResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+func (r *mountResource) ValidateConfig(
+	ctx context.Context,
+	req resource.ValidateConfigRequest,
+	resp *resource.ValidateConfigResponse,
+) {
 	var m mountModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() || m.FSType.IsUnknown() {
 		return
 	}
+
 	swap := m.FSType.ValueString() == "swap"
 	switch {
 	case swap && !m.Path.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("path"), "Unexpected mount point", "Swap areas have no mount point: remove path.")
+		resp.Diagnostics.AddAttributeError(
+			path.Root("path"),
+			"Unexpected mount point",
+			"Swap areas have no mount point: remove path.",
+		)
 	case !swap && m.Path.IsNull():
-		resp.Diagnostics.AddAttributeError(path.Root("path"), "Missing mount point", "path is required, except for swap areas.")
+		resp.Diagnostics.AddAttributeError(
+			path.Root("path"),
+			"Missing mount point",
+			"path is required, except for swap areas.",
+		)
 	}
 }
 
@@ -162,16 +184,23 @@ func (r *mountResource) isMounted(ctx context.Context, e system.FstabEntry) (boo
 	if e.IsSwap() {
 		return r.client.SwapActive(ctx, e.Device)
 	}
+
 	m, err := r.client.Mounted(ctx, e.Path)
+
 	return m != nil, err
 }
 
-func (r *mountResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *mountResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan mountModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	e := plan.entry()
 	fstab := plan.Fstab.ValueString()
 	created := true
@@ -182,9 +211,11 @@ func (r *mountResource) Create(ctx context.Context, req resource.CreateRequest, 
 			resp.Diagnostics.AddError("Cannot read fstab", err.Error())
 			return
 		}
+
 		if _, found := system.FindFstabEntry(content, e); found {
 			created = false
 		}
+
 		if _, err := r.client.EditFstab(ctx, fstab, e, false); err != nil {
 			resp.Diagnostics.AddError("Cannot edit fstab", err.Error())
 			return
@@ -196,15 +227,18 @@ func (r *mountResource) Create(ctx context.Context, req resource.CreateRequest, 
 		resp.Diagnostics.AddError("Cannot read mounts", err.Error())
 		return
 	}
+
 	if mounted {
 		created = false
 	}
+
 	switch want := plan.Mounted.ValueBool(); {
 	case want && !mounted:
 		err = r.client.Mount(ctx, e)
 	case !want && mounted:
 		err = r.client.Unmount(ctx, e)
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot mount", err.Error())
 		return
@@ -213,16 +247,22 @@ func (r *mountResource) Create(ctx context.Context, req resource.CreateRequest, 
 	if created {
 		markCreated(ctx, resp.Private, &resp.Diagnostics)
 	}
+
 	plan.ID = plan.id()
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *mountResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *mountResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state mountModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	e := state.entry()
 	if state.Persist.ValueBool() {
 		content, err := r.client.Fstab(ctx, state.Fstab.ValueString())
@@ -230,6 +270,7 @@ func (r *mountResource) Read(ctx context.Context, req resource.ReadRequest, resp
 			resp.Diagnostics.AddError("Cannot read fstab", err.Error())
 			return
 		}
+
 		if found, ok := system.FindFstabEntry(content, e); ok {
 			state.Device = types.StringValue(found.Device)
 			state.FSType = types.StringValue(found.FSType)
@@ -240,23 +281,30 @@ func (r *mountResource) Read(ctx context.Context, req resource.ReadRequest, resp
 			state.Persist = types.BoolValue(false)
 		}
 	}
+
 	mounted, err := r.isMounted(ctx, e)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read mounts", err.Error())
 		return
 	}
+
 	state.Mounted = types.BoolValue(mounted)
 	state.ID = state.id()
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *mountResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *mountResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan, state mountModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	old, e := state.entry(), plan.entry()
 	fstab := plan.Fstab.ValueString()
 
@@ -268,6 +316,7 @@ func (r *mountResource) Update(ctx context.Context, req resource.UpdateRequest, 
 			return
 		}
 	}
+
 	if plan.Persist.ValueBool() {
 		if _, err := r.client.EditFstab(ctx, fstab, e, false); err != nil {
 			resp.Diagnostics.AddError("Cannot edit fstab", err.Error())
@@ -280,6 +329,7 @@ func (r *mountResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		resp.Diagnostics.AddError("Cannot read mounts", err.Error())
 		return
 	}
+
 	want := plan.Mounted.ValueBool()
 	moved := old.Device != e.Device || old.FSType != e.FSType
 	if mounted && (!want || moved) {
@@ -287,34 +337,44 @@ func (r *mountResource) Update(ctx context.Context, req resource.UpdateRequest, 
 			resp.Diagnostics.AddError("Cannot unmount", err.Error())
 			return
 		}
+
 		mounted = false
 	}
+
 	switch {
 	case want && !mounted:
 		err = r.client.Mount(ctx, e)
 	case want && !e.IsSwap() && old.Options != e.Options:
 		err = r.client.Remount(ctx, e.Path, e.Options)
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot mount", err.Error())
 		return
 	}
+
 	plan.ID = plan.id()
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *mountResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *mountResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state mountModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || !wasCreated(ctx, req.Private, &resp.Diagnostics) {
 		// It was there before the resource: leave it.
 		return
 	}
+
 	e := state.entry()
 	r.unmount(ctx, e, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if state.Persist.ValueBool() {
 		if _, err := r.client.EditFstab(ctx, state.Fstab.ValueString(), e, true); err != nil {
 			resp.Diagnostics.AddError("Cannot edit fstab", err.Error())
@@ -328,9 +388,13 @@ func (r *mountResource) unmount(ctx context.Context, e system.FstabEntry, diags 
 		diags.AddError("Cannot read mounts", err.Error())
 		return
 	}
+
 	if mounted {
 		if err := r.client.Unmount(ctx, e); err != nil {
-			diags.AddError("Cannot unmount", fmt.Sprintf("%s. Stop the processes using it, or set mounted = false first.", err))
+			diags.AddError(
+				"Cannot unmount",
+				fmt.Sprintf("%s. Stop the processes using it, or set mounted = false first.", err),
+			)
 		}
 	}
 }

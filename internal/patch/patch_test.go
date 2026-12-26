@@ -43,6 +43,7 @@ func mustParse(t *testing.T, diff string) *Patch {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return p
 }
 
@@ -53,13 +54,16 @@ func TestApplyAndRevert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if got != sshdPatched {
 		t.Fatalf("apply:\n%s", got)
 	}
+
 	back, err := Apply(got, p, true)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if back != sshdConfig {
 		t.Fatalf("revert:\n%s", back)
 	}
@@ -67,9 +71,11 @@ func TestApplyAndRevert(t *testing.T) {
 	if s := Check(sshdConfig, p); s != Applicable {
 		t.Errorf("Check(original) = %v", s)
 	}
+
 	if s := Check(sshdPatched, p); s != Applied {
 		t.Errorf("Check(patched) = %v", s)
 	}
+
 	if s := Check("something else\n", p); s != Conflict {
 		t.Errorf("Check(other) = %v", s)
 	}
@@ -82,6 +88,7 @@ func TestApplyWithOffset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if want := header + sshdPatched + "Extra yes\n"; got != want {
 		t.Fatalf("got:\n%s", got)
 	}
@@ -101,9 +108,11 @@ func TestNoNewlineAtEOF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if got != "first\nsecond\n" {
 		t.Fatalf("got %q", got)
 	}
+
 	if s := Check("first\nsecond\n", p); s != Applied {
 		t.Errorf("Check = %v", s)
 	}
@@ -115,9 +124,11 @@ func TestInsertIntoEmptyFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if got != "hello\nworld\n" {
 		t.Fatalf("got %q", got)
 	}
+
 	if s := Check(got, p); s != Applied {
 		t.Errorf("Check = %v", s)
 	}
@@ -131,6 +142,7 @@ func TestStrippedContextLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if got != "a\n\nc\n" {
 		t.Fatalf("got %q", got)
 	}
@@ -158,8 +170,10 @@ func TestAgainstGitDiff(t *testing.T) {
 	if err != nil {
 		t.Skip("git is not installed")
 	}
+
 	dir := t.TempDir()
 	rng := rand.New(rand.NewPCG(1, 2))
+
 	for i := range 200 {
 		before := randomLines(rng, rng.IntN(40))
 		after := mutate(rng, before)
@@ -172,14 +186,25 @@ func TestAgainstGitDiff(t *testing.T) {
 		if err := os.WriteFile(oldFile, []byte(oldText), 0o600); err != nil {
 			t.Fatal(err)
 		}
+
 		if err := os.WriteFile(newFile, []byte(newText), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, err := exec.Command(gitPath, "diff", "--no-index", "--no-color", fmt.Sprintf("-U%d", rng.IntN(4)), oldFile, newFile).Output()
+
+		out, err := exec.Command(
+			gitPath,
+			"diff",
+			"--no-index",
+			"--no-color",
+			fmt.Sprintf("-U%d", rng.IntN(4)),
+			oldFile,
+			newFile,
+		).Output()
 		var exitErr *exec.ExitError
 		if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
 			t.Fatal(err)
 		}
+
 		if len(out) == 0 {
 			continue
 		}
@@ -188,10 +213,12 @@ func TestAgainstGitDiff(t *testing.T) {
 		if err != nil {
 			t.Fatalf("case %d: parse: %v\n%s", i, err, out)
 		}
+
 		got, err := Apply(oldText, p, false)
 		if err != nil || got != newText {
 			t.Fatalf("case %d: apply = %q, %v; want %q\n%s", i, got, err, newText, out)
 		}
+
 		back, err := Apply(newText, p, true)
 		if err != nil || back != oldText {
 			t.Fatalf("case %d: revert = %q, %v; want %q\n%s", i, back, err, oldText, out)
@@ -204,18 +231,24 @@ func randomLines(rng *rand.Rand, n int) []string {
 	for i := range lines {
 		lines[i] = fmt.Sprintf("line %d\n", rng.IntN(8))
 	}
+
 	return lines
 }
 
 func mutate(rng *rand.Rand, lines []string) []string {
 	out := append([]string(nil), lines...)
+
 	for range rng.IntN(5) + 1 {
 		switch pos := rng.IntN(len(out) + 1); {
 		case rng.IntN(2) == 0 || len(out) == 0 || pos == len(out):
-			out = append(out[:pos], append([]string{fmt.Sprintf("new %d\n", rng.IntN(100))}, out[pos:]...)...)
+			out = append(
+				out[:pos],
+				append([]string{fmt.Sprintf("new %d\n", rng.IntN(100))}, out[pos:]...)...,
+			)
 		default:
 			out = append(out[:pos], out[pos+1:]...)
 		}
 	}
+
 	return out
 }

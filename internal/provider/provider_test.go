@@ -38,8 +38,11 @@ var testAccProviders = map[string]func() (tfprotov6.ProviderServer, error){
 // the target is the local machine and it does not run Linux.
 func testAccPreCheckLinux(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS != "linux" && os.Getenv("LINUX_MODE") != modeSSH && os.Getenv("LINUX_SSH_HOST") == "" {
-		t.Skip("requires a Linux target: run on Linux, or set LINUX_MODE=ssh and LINUX_SSH_* to reach one")
+	if runtime.GOOS != "linux" && os.Getenv("LINUX_MODE") != modeSSH &&
+		os.Getenv("LINUX_SSH_HOST") == "" {
+		t.Skip(
+			"requires a Linux target: run on Linux, or set LINUX_MODE=ssh and LINUX_SSH_* to reach one",
+		)
 	}
 }
 
@@ -65,16 +68,21 @@ func testAccPreCheckRoot(t *testing.T) {
 // testClient returns a client for the target the acceptance tests use.
 func testClient(t *testing.T) *system.Client {
 	t.Helper()
-	runner, diags := newRunner(context.Background(), providerModel{
-		Mode:         types.StringNull(),
-		Sudo:         types.BoolNull(),
-		SudoPassword: types.StringNull(),
-		SSH:          types.ObjectNull(map[string]attr.Type{}),
-	})
+	runner, diags := newRunner(
+		context.Background(),
+		providerModel{
+			Mode:         types.StringNull(),
+			Sudo:         types.BoolNull(),
+			SudoPassword: types.StringNull(),
+			SSH:          types.ObjectNull(map[string]attr.Type{}),
+		},
+	)
 	if diags.HasError() {
 		t.Fatalf("configuring test client: %v", diags)
 	}
+
 	t.Cleanup(func() { _ = runner.Close() })
+
 	return system.New(runner)
 }
 
@@ -88,42 +96,78 @@ func TestProviderSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := server.GetProviderSchema(context.Background(), &tfprotov6.GetProviderSchemaRequest{})
+
+	resp, err := server.GetProviderSchema(
+		context.Background(),
+		&tfprotov6.GetProviderSchemaRequest{},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, d := range resp.Diagnostics {
 		t.Errorf("%s: %s", d.Summary, d.Detail)
 	}
 
 	want := map[string][]string{
 		"resources": {
-			"linux_archive_extract", "linux_command", "linux_cron_job", "linux_directory", "linux_download", "linux_file", "linux_file_block", "linux_file_line",
-			"linux_filesystem", "linux_group", "linux_hostname", "linux_mount", "linux_package", "linux_partition", "linux_patch", "linux_sed", "linux_ssh_authorized_key",
-			"linux_symlink", "linux_sysctl", "linux_systemd_unit", "linux_user",
+			"linux_archive_extract",
+			"linux_command",
+			"linux_cron_job",
+			"linux_directory",
+			"linux_download",
+			"linux_file",
+			"linux_file_block",
+			"linux_file_line",
+			"linux_filesystem",
+			"linux_group",
+			"linux_hostname",
+			"linux_mount",
+			"linux_package",
+			"linux_partition",
+			"linux_patch",
+			"linux_sed",
+			"linux_ssh_authorized_key",
+			"linux_symlink",
+			"linux_sysctl",
+			"linux_systemd_unit",
+			"linux_user",
 		},
 		"data sources": {
-			"linux_block_devices", "linux_command", "linux_file", "linux_group", "linux_host", "linux_package", "linux_sed", "linux_stat",
-			"linux_systemd_unit", "linux_user",
+			"linux_block_devices",
+			"linux_command",
+			"linux_file",
+			"linux_group",
+			"linux_host",
+			"linux_package",
+			"linux_sed",
+			"linux_stat",
+			"linux_systemd_unit",
+			"linux_user",
 		},
 		"actions": {"linux_command", "linux_systemctl"},
 	}
 	got := map[string]map[string]bool{"resources": {}, "data sources": {}, "actions": {}}
+
 	for name := range resp.ResourceSchemas {
 		got["resources"][name] = true
 	}
+
 	for name := range resp.DataSourceSchemas {
 		got["data sources"][name] = true
 	}
+
 	for name := range resp.ActionSchemas {
 		got["actions"][name] = true
 	}
+
 	for kind, names := range want {
 		for _, name := range names {
 			if !got[kind][name] {
 				t.Errorf("missing %s %s", kind, name)
 			}
 		}
+
 		if len(got[kind]) != len(names) {
 			t.Errorf("%s: got %d, want %d", kind, len(got[kind]), len(names))
 		}
@@ -132,6 +176,7 @@ func TestProviderSchemas(t *testing.T) {
 
 func clearLinuxEnv(t *testing.T) {
 	t.Helper()
+
 	for _, kv := range os.Environ() {
 		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "LINUX_") {
 			t.Setenv(name, "")
@@ -149,49 +194,63 @@ func TestNewRunner(t *testing.T) {
 		SSH:          types.ObjectNull(map[string]attr.Type{}),
 	}
 
-	t.Run("local by default", func(t *testing.T) {
-		clearLinuxEnv(t)
-		runner, diags := newRunner(ctx, null)
-		if diags.HasError() {
-			t.Fatal(diags)
-		}
-		if _, ok := runner.(*transport.Local); !ok {
-			t.Fatalf("got %T", runner)
-		}
-	})
+	t.Run(
+		"local by default",
+		func(t *testing.T) {
+			clearLinuxEnv(t)
+			runner, diags := newRunner(ctx, null)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
 
-	t.Run("ssh from environment with sudo", func(t *testing.T) {
-		clearLinuxEnv(t)
-		t.Setenv("LINUX_SSH_HOST", "203.0.113.7")
-		t.Setenv("LINUX_SSH_PORT", "2222")
-		t.Setenv("LINUX_SSH_USER", "deploy")
-		t.Setenv("LINUX_SSH_PASSWORD", "pw")
-		t.Setenv("LINUX_SUDO", "true")
-		runner, diags := newRunner(ctx, null)
-		if diags.HasError() {
-			t.Fatal(diags)
-		}
-		if got, want := runner.String(), "ssh://deploy@203.0.113.7:2222 (sudo)"; got != want {
-			t.Fatalf("got %s, want %s", got, want)
-		}
-	})
+			if _, ok := runner.(*transport.Local); !ok {
+				t.Fatalf("got %T", runner)
+			}
+		},
+	)
 
-	t.Run("ssh without host", func(t *testing.T) {
-		clearLinuxEnv(t)
-		cfg := null
-		cfg.Mode = types.StringValue(modeSSH)
-		if _, diags := newRunner(ctx, cfg); !diags.HasError() {
-			t.Fatal("expected an error")
-		}
-	})
+	t.Run(
+		"ssh from environment with sudo",
+		func(t *testing.T) {
+			clearLinuxEnv(t)
+			t.Setenv("LINUX_SSH_HOST", "203.0.113.7")
+			t.Setenv("LINUX_SSH_PORT", "2222")
+			t.Setenv("LINUX_SSH_USER", "deploy")
+			t.Setenv("LINUX_SSH_PASSWORD", "pw")
+			t.Setenv("LINUX_SUDO", "true")
+			runner, diags := newRunner(ctx, null)
+			if diags.HasError() {
+				t.Fatal(diags)
+			}
 
-	t.Run("invalid boolean in environment", func(t *testing.T) {
-		clearLinuxEnv(t)
-		t.Setenv("LINUX_SUDO", "maybe")
-		if _, diags := newRunner(ctx, null); !diags.HasError() {
-			t.Fatal("expected an error")
-		}
-	})
+			if got, want := runner.String(), "ssh://deploy@203.0.113.7:2222 (sudo)"; got != want {
+				t.Fatalf("got %s, want %s", got, want)
+			}
+		},
+	)
+
+	t.Run(
+		"ssh without host",
+		func(t *testing.T) {
+			clearLinuxEnv(t)
+			cfg := null
+			cfg.Mode = types.StringValue(modeSSH)
+			if _, diags := newRunner(ctx, cfg); !diags.HasError() {
+				t.Fatal("expected an error")
+			}
+		},
+	)
+
+	t.Run(
+		"invalid boolean in environment",
+		func(t *testing.T) {
+			clearLinuxEnv(t)
+			t.Setenv("LINUX_SUDO", "maybe")
+			if _, diags := newRunner(ctx, null); !diags.HasError() {
+				t.Fatal("expected an error")
+			}
+		},
+	)
 }
 
 func TestSSHModelConfig(t *testing.T) {
@@ -201,6 +260,7 @@ func TestSSHModelConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	keyFile := filepath.Join(t.TempDir(), "id_ed25519")
 	if err := os.WriteFile(keyFile, pem.EncodeToMemory(block), 0o600); err != nil {
 		t.Fatal(err)
@@ -248,6 +308,7 @@ func TestSSHModelConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	home, _ := os.UserHomeDir()
 	switch {
 	case cfg.Host != "10.0.0.5" || cfg.Port != 2200 || cfg.User != defaultSSHUser || cfg.Password != "pw":
@@ -260,7 +321,10 @@ func TestSSHModelConfig(t *testing.T) {
 		t.Errorf("known hosts file = %s", cfg.KnownHostsFile)
 	case cfg.Bastion == nil || cfg.Bastion.Host != "bastion.example.com" || cfg.Bastion.Port != 22 || cfg.Bastion.Agent:
 		t.Errorf("unexpected bastion %+v", cfg.Bastion)
-	case !strings.Contains(cfg.Bastion.PrivateKey, "OPENSSH PRIVATE KEY") || cfg.Bastion.KnownHostsFile != cfg.KnownHostsFile:
+	case !strings.Contains(
+		cfg.Bastion.PrivateKey,
+		"OPENSSH PRIVATE KEY",
+	) || cfg.Bastion.KnownHostsFile != cfg.KnownHostsFile:
 		t.Errorf("bastion key or known hosts not set: %+v", cfg.Bastion)
 	}
 }
@@ -271,6 +335,7 @@ func TestSSHConnectRetriesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if cfg.ConnectMaxAttempts != transport.DefaultConnectMaxAttempts {
 		t.Errorf("max attempts = %d", cfg.ConnectMaxAttempts)
 	}
@@ -279,6 +344,7 @@ func TestSSHConnectRetriesDefault(t *testing.T) {
 	if cfg, _, err = m.config(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+
 	if cfg.ConnectMaxAttempts != 1 {
 		t.Errorf("max attempts = %d, want the configured value", cfg.ConnectMaxAttempts)
 	}
@@ -286,9 +352,15 @@ func TestSSHConnectRetriesDefault(t *testing.T) {
 
 func endpointAttrTypes() map[string]attr.Type {
 	return map[string]attr.Type{
-		"host": types.StringType, "port": types.Int64Type, "user": types.StringType,
-		"password": types.StringType, "private_key": types.StringType, "private_key_path": types.StringType,
-		"private_key_passphrase": types.StringType, "agent": types.BoolType, "host_key": types.StringType,
+		"host":                     types.StringType,
+		"port":                     types.Int64Type,
+		"user":                     types.StringType,
+		"password":                 types.StringType,
+		"private_key":              types.StringType,
+		"private_key_path":         types.StringType,
+		"private_key_passphrase":   types.StringType,
+		"agent":                    types.BoolType,
+		"host_key":                 types.StringType,
 		"insecure_ignore_host_key": types.BoolType,
 	}
 }
@@ -297,15 +369,19 @@ func TestModeAndOwnerValues(t *testing.T) {
 	if got := modeValue(types.StringValue("644"), "0644"); got.ValueString() != "644" {
 		t.Errorf("modeValue kept %s", got)
 	}
+
 	if got := modeValue(types.StringValue("644"), "0600"); got.ValueString() != "0600" {
 		t.Errorf("modeValue = %s", got)
 	}
+
 	if got := modeValue(types.StringNull(), "0755"); got.ValueString() != "0755" {
 		t.Errorf("modeValue = %s", got)
 	}
+
 	if got := ownerValue(types.StringValue("0"), "root", "0"); got.ValueString() != "0" {
 		t.Errorf("ownerValue = %s", got)
 	}
+
 	if got := ownerValue(types.StringValue("www-data"), "root", "0"); got.ValueString() != "root" {
 		t.Errorf("ownerValue = %s", got)
 	}
@@ -319,16 +395,20 @@ func checkRemoteFile(t *testing.T, p, content, mode string) resource.TestCheckFu
 		if err != nil {
 			return err
 		}
+
 		if info.Mode != mode {
 			return fmt.Errorf("%s: mode is %s, want %s", p, info.Mode, mode)
 		}
+
 		data, err := c.ReadFile(context.Background(), p)
 		if err != nil {
 			return err
 		}
+
 		if string(data) != content {
 			return fmt.Errorf("%s: content is %q, want %q", p, data, content)
 		}
+
 		return nil
 	}
 }
@@ -341,6 +421,7 @@ func remoteExists(t *testing.T, p string) (bool, error) {
 	if _, ok := transport.ExitCode(err); ok {
 		return false, nil
 	}
+
 	return err == nil, err
 }
 
@@ -351,6 +432,7 @@ func checkRemoteExists(t *testing.T, p string) resource.TestCheckFunc {
 		if err == nil && !exists {
 			err = fmt.Errorf("%s does not exist", p)
 		}
+
 		return err
 	}
 }
@@ -362,6 +444,7 @@ func checkRemoteMissing(t *testing.T, p string) resource.TestCheckFunc {
 		if err == nil && exists {
 			err = fmt.Errorf("%s still exists", p)
 		}
+
 		return err
 	}
 }
@@ -383,7 +466,13 @@ UsePAM yes
 // Terraform.
 func writeSSHDConfig(t *testing.T, p string) {
 	t.Helper()
-	err := testClient(t).WriteFile(context.Background(), p, strings.NewReader(testSSHDConfig), system.Attributes{Mode: "0640"}, true)
+	err := testClient(t).WriteFile(
+		context.Background(),
+		p,
+		strings.NewReader(testSSHDConfig),
+		system.Attributes{Mode: "0640"},
+		true,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,10 +485,18 @@ func checkUnit(t *testing.T, unit string, enabled, active bool) resource.TestChe
 		if err != nil {
 			return err
 		}
+
 		if status.Enabled() != enabled || status.Active() != active {
-			return fmt.Errorf("%s: enabled=%t active=%t, want enabled=%t active=%t",
-				unit, status.Enabled(), status.Active(), enabled, active)
+			return fmt.Errorf(
+				"%s: enabled=%t active=%t, want enabled=%t active=%t",
+				unit,
+				status.Enabled(),
+				status.Active(),
+				enabled,
+				active,
+			)
 		}
+
 		return nil
 	}
 }

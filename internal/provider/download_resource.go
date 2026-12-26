@@ -25,10 +25,14 @@ var (
 )
 
 var (
-	urlValidator = stringvalidator.RegexMatches(regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://.`),
-		`must be a URL, such as "https://example.com/file.tar.gz"`)
-	sha256Validator = stringvalidator.RegexMatches(regexp.MustCompile(`^[0-9a-f]{64}$`),
-		"must be a SHA-256 digest: 64 lowercase hexadecimal digits")
+	urlValidator = stringvalidator.RegexMatches(
+		regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://.`),
+		`must be a URL, such as "https://example.com/file.tar.gz"`,
+	)
+	sha256Validator = stringvalidator.RegexMatches(
+		regexp.MustCompile(`^[0-9a-f]{64}$`),
+		"must be a SHA-256 digest: 64 lowercase hexadecimal digits",
+	)
 )
 
 // NewDownloadResource returns the linux_download resource.
@@ -59,11 +63,19 @@ func (m *downloadModel) attributes() system.Attributes {
 	}
 }
 
-func (r *downloadResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *downloadResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_download"
 }
 
-func (r *downloadResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *downloadResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Downloads a file from a URL to the host, with `curl` or `wget` run on the host. The file is downloaded again when `url` or `sha256` changes, or when it was modified outside of Terraform. It is replaced atomically, and only once its checksum is verified.",
 		Attributes: map[string]schema.Attribute{
@@ -123,10 +135,15 @@ func (r *downloadResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 
 // ModifyPlan plans the digest: the configured one, the current one when the
 // same file stays in place, or an unknown one when it is downloaded again.
-func (r *downloadResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+func (r *downloadResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
 		return
 	}
+
 	var plan, state, config downloadModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -134,6 +151,7 @@ func (r *downloadResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	switch {
 	case !config.SHA256.IsNull():
 		if !config.SHA256.Equal(state.SHA256) {
@@ -142,34 +160,53 @@ func (r *downloadResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 	case plan.URL.Equal(state.URL) && plan.Path.Equal(state.Path):
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("sha256"), state.SHA256)...)
 	default:
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("sha256"), types.StringUnknown())...)
+		resp.Diagnostics.Append(
+			resp.Plan.SetAttribute(ctx, path.Root("sha256"), types.StringUnknown())...,
+		)
 	}
 }
 
-func (r *downloadResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *downloadResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan downloadModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	sum, err := r.client.Download(ctx, plan.URL.ValueString(), plan.Path.ValueString(), knownString(plan.SHA256),
-		plan.attributes(), plan.CreateParents.ValueBool())
+
+	sum, err := r.client.Download(
+		ctx,
+		plan.URL.ValueString(),
+		plan.Path.ValueString(),
+		knownString(plan.SHA256),
+		plan.attributes(),
+		plan.CreateParents.ValueBool(),
+	)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot download file", err.Error())
 		return
 	}
+
 	plan.ID = plan.Path
 	plan.SHA256 = types.StringValue(sum)
 	r.refreshAttributes(ctx, &plan, resp.Diagnostics.AddError)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *downloadResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *downloadResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state downloadModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	p := state.Path.ValueString()
 
 	info, err := r.client.Stat(ctx, p)
@@ -177,24 +214,38 @@ func (r *downloadResource) Read(ctx context.Context, req resource.ReadRequest, r
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
 		return
 	}
+
 	if info.Type != system.TypeFile {
-		resp.Diagnostics.AddWarning("Not a regular file", fmt.Sprintf("%s is a %s, it will be replaced by the download.", p, info.Type))
+		resp.Diagnostics.AddWarning(
+			"Not a regular file",
+			fmt.Sprintf("%s is a %s, it will be replaced by the download.", p, info.Type),
+		)
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
+
 	sum, err := r.client.FileSHA256(ctx, p)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
 		return
 	}
+
 	if sum != state.SHA256.ValueString() {
-		resp.Diagnostics.AddWarning("File changed outside of Terraform",
-			fmt.Sprintf("The content of %s changed since it was downloaded: it will be downloaded again.", p))
+		resp.Diagnostics.AddWarning(
+			"File changed outside of Terraform",
+			fmt.Sprintf(
+				"The content of %s changed since it was downloaded: it will be downloaded again.",
+				p,
+			),
+		)
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
@@ -205,48 +256,69 @@ func (r *downloadResource) Read(ctx context.Context, req resource.ReadRequest, r
 	if state.CreateParents.IsNull() {
 		state.CreateParents = types.BoolValue(true)
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
 // Update changes the permissions and ownership: any other change downloads
 // the file again, through a replacement.
-func (r *downloadResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *downloadResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan, state downloadModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if plan.attributes() != state.attributes() {
-		if err := r.client.SetAttributes(ctx, plan.Path.ValueString(), plan.attributes()); err != nil {
+		if err := r.client.SetAttributes(
+			ctx,
+			plan.Path.ValueString(),
+			plan.attributes(),
+		); err != nil {
 			resp.Diagnostics.AddError("Cannot update file", err.Error())
 			return
 		}
 	}
+
 	plan.ID = state.ID
 	plan.SHA256 = state.SHA256
 	r.refreshAttributes(ctx, &plan, resp.Diagnostics.AddError)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *downloadResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *downloadResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state downloadModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if err := r.client.Remove(ctx, state.Path.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Cannot delete file", err.Error())
 	}
 }
 
 // refreshAttributes stores the actual mode, owner and group of the file.
-func (r *downloadResource) refreshAttributes(ctx context.Context, m *downloadModel, addError func(string, string)) {
+func (r *downloadResource) refreshAttributes(
+	ctx context.Context,
+	m *downloadModel,
+	addError func(string, string),
+) {
 	info, err := r.client.Stat(ctx, m.Path.ValueString())
 	if err != nil {
 		addError("Cannot read file", err.Error())
 		return
 	}
+
 	m.Mode = modeValue(m.Mode, info.Mode)
 	m.Owner = ownerValue(m.Owner, info.Owner, info.UID)
 	m.Group = ownerValue(m.Group, info.Group, info.GID)

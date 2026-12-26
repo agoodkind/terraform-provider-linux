@@ -17,48 +17,82 @@ func TestAccFileBlock(t *testing.T) {
 	writeSSHDConfig(t, p)
 
 	config := func(content string) string {
-		return fmt.Sprintf(`
+		return fmt.Sprintf(
+			`
 resource "linux_file_block" "test" {
   path         = %q
   marker       = "# {mark} match deploy"
   insert_after = "^UsePAM"
   content      = %q
 }
-`, p, content)
+`,
+			p,
+			content,
+		)
 	}
 	withBlock := func(content string) string {
 		return testSSHDConfig + "# BEGIN match deploy\n" + content + "# END match deploy\n"
 	}
 	const block = "Match User deploy\n    PasswordAuthentication no\n"
 
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProviders,
-		CheckDestroy:             checkRemoteFile(t, p, testSSHDConfig, "0640"),
-		Steps: []resource.TestStep{
-			{
-				Config: config(block),
-				Check:  checkRemoteFile(t, p, withBlock(block), "0640"),
-			},
-			{
-				Config: config(block + "    X11Forwarding no\n"),
-				Check:  checkRemoteFile(t, p, withBlock(block+"    X11Forwarding no\n"), "0640"),
-			},
-			{
-				// An edit inside the block shows up as an update.
-				PreConfig: func() {
-					_, err := testClient(t).EditFile(context.Background(), p, nil, func(b []byte) ([]byte, error) {
-						return []byte(strings.Replace(string(b), "X11Forwarding no", "X11Forwarding yes", 1)), nil
-					})
-					if err != nil {
-						t.Fatal(err)
-					}
+	resource.Test(
+		t,
+		resource.TestCase{
+			ProtoV6ProviderFactories: testAccProviders,
+			CheckDestroy:             checkRemoteFile(t, p, testSSHDConfig, "0640"),
+			Steps: []resource.TestStep{
+				{
+					Config: config(block),
+					Check:  checkRemoteFile(t, p, withBlock(block), "0640"),
 				},
-				Config: config(block + "    X11Forwarding no\n"),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("linux_file_block.test", plancheck.ResourceActionUpdate)},
+				{
+					Config: config(block + "    X11Forwarding no\n"),
+					Check: checkRemoteFile(
+						t,
+						p,
+						withBlock(block+"    X11Forwarding no\n"),
+						"0640",
+					),
 				},
-				Check: checkRemoteFile(t, p, withBlock(block+"    X11Forwarding no\n"), "0640"),
+				{
+					// An edit inside the block shows up as an update.
+					PreConfig: func() {
+						_, err := testClient(t).EditFile(
+							context.Background(),
+							p,
+							nil,
+							func(b []byte) ([]byte, error) {
+								return []byte(
+									strings.Replace(
+										string(b),
+										"X11Forwarding no",
+										"X11Forwarding yes",
+										1,
+									),
+								), nil
+							},
+						)
+						if err != nil {
+							t.Fatal(err)
+						}
+					},
+					Config: config(block + "    X11Forwarding no\n"),
+					ConfigPlanChecks: resource.ConfigPlanChecks{
+						PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction(
+								"linux_file_block.test",
+								plancheck.ResourceActionUpdate,
+							),
+						},
+					},
+					Check: checkRemoteFile(
+						t,
+						p,
+						withBlock(block+"    X11Forwarding no\n"),
+						"0640",
+					),
+				},
 			},
 		},
-	})
+	)
 }

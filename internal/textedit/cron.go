@@ -32,8 +32,12 @@ func ParseSchedule(schedule string) (string, error) {
 			}
 		}
 	default:
-		return "", fmt.Errorf("invalid schedule %q: expected five fields, such as \"*/5 * * * *\", or a nickname such as \"@daily\"", schedule)
+		return "", fmt.Errorf(
+			"invalid schedule %q: expected five fields, such as \"*/5 * * * *\", or a nickname such as \"@daily\"",
+			schedule,
+		)
 	}
+
 	return strings.Join(fields, " "), nil
 }
 
@@ -43,6 +47,7 @@ func findCronJob(l lines, name string) (int, int) {
 	if marker < 0 || marker+1 >= len(l.items) {
 		return -1, -1
 	}
+
 	return marker, marker + 1
 }
 
@@ -54,28 +59,35 @@ func FindCronJob(crontab, name string) (CronJob, bool) {
 	if i < 0 {
 		return CronJob{}, false
 	}
+
 	job := CronJob{Name: name}
 	line := l.items[i]
 	if strings.HasPrefix(line, "#") {
 		job.Disabled = true
 		line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
 	}
+
 	n := 5
 	if strings.HasPrefix(line, "@") {
 		n = 1
 	}
+
 	fields := strings.Fields(line)
 	if len(fields) <= n {
 		return CronJob{}, false
 	}
+
 	job.Schedule = strings.Join(fields[:n], " ")
 	// The command keeps its own spacing: drop the schedule fields only.
 	rest := line
+
 	for range n {
 		rest = strings.TrimLeft(rest, " \t")
 		rest = rest[strings.IndexAny(rest, " \t"):]
 	}
+
 	job.Command = strings.TrimLeft(rest, " \t")
+
 	return job, true
 }
 
@@ -84,6 +96,7 @@ func (j CronJob) line() string {
 	if j.Disabled {
 		line = "#" + line
 	}
+
 	return line
 }
 
@@ -94,7 +107,9 @@ func SetCronJob(crontab string, job CronJob) string {
 		l.items[i] = job.line()
 		return l.String()
 	}
+
 	l.insert(len(l.items), cronMarker+job.Name, job.line())
+
 	return l.String()
 }
 
@@ -105,6 +120,8 @@ func RemoveCronJob(crontab, name string) string {
 	if marker < 0 {
 		return crontab
 	}
+
 	l.items = append(l.items[:marker], l.items[i+1:]...)
+
 	return l.String()
 }

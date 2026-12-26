@@ -35,16 +35,30 @@ type commandDataModel struct {
 	ExitCode         types.Int64  `tfsdk:"exit_code"`
 }
 
-func (d *commandDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
+func (d *commandDataSource) Metadata(
+	_ context.Context,
+	req datasource.MetadataRequest,
+	resp *datasource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_command"
 }
 
-func (d *commandDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
+func (d *commandDataSource) Schema(
+	_ context.Context,
+	_ datasource.SchemaRequest,
+	resp *datasource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Runs a shell script with `/bin/sh` and exposes its output. The script runs on every plan: it should not change anything.",
 		Attributes: map[string]schema.Attribute{
-			"id":      schema.StringAttribute{Computed: true, MarkdownDescription: "Digest of the command."},
-			"command": schema.StringAttribute{Required: true, MarkdownDescription: "Script to run."},
+			"id": schema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Digest of the command.",
+			},
+			"command": schema.StringAttribute{
+				Required:            true,
+				MarkdownDescription: "Script to run.",
+			},
 			"environment": schema.MapAttribute{
 				Optional:            true,
 				ElementType:         types.StringType,
@@ -60,19 +74,33 @@ func (d *commandDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 				Optional:            true,
 				MarkdownDescription: "Report a non-zero exit status in `exit_code` instead of failing. Defaults to `false`.",
 			},
-			"stdout":    schema.StringAttribute{Computed: true, MarkdownDescription: "Standard output."},
-			"stderr":    schema.StringAttribute{Computed: true, MarkdownDescription: "Standard error."},
-			"exit_code": schema.Int64Attribute{Computed: true, MarkdownDescription: "Exit status."},
+			"stdout": schema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Standard output.",
+			},
+			"stderr": schema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Standard error.",
+			},
+			"exit_code": schema.Int64Attribute{
+				Computed:            true,
+				MarkdownDescription: "Exit status.",
+			},
 		},
 	}
 }
 
-func (d *commandDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+func (d *commandDataSource) Read(
+	ctx context.Context,
+	req datasource.ReadRequest,
+	resp *datasource.ReadResponse,
+) {
 	var m commandDataModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	cmd := system.Command{
 		Script: m.Command.ValueString(),
 		Env:    stringMap(ctx, m.Environment, &resp.Diagnostics),
@@ -81,14 +109,17 @@ func (d *commandDataSource) Read(ctx context.Context, req datasource.ReadRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	res, err := d.client.RunCommand(ctx, cmd)
 	if _, ok := transport.ExitCode(err); ok && m.AllowFailure.ValueBool() {
 		err = nil
 	}
+
 	if err != nil {
 		addCommandError(&resp.Diagnostics, "Command failed", res, err)
 		return
 	}
+
 	m.ID = types.StringValue(sha256Hex([]byte(cmd.Script))[:16])
 	m.Stdout = types.StringValue(string(res.Stdout))
 	m.Stderr = types.StringValue(string(res.Stderr))

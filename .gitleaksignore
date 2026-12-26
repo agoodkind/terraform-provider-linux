@@ -1,0 +1,9 @@
+internal/provider/provider_test.go:dotfiles-generic-secret-assignment:76
+internal/provider/provider.go:dotfiles-generic-secret-assignment:447
+internal/provider/provider.go:dotfiles-generic-secret-assignment:448
+internal/provider/provider.go:dotfiles-generic-secret-assignment:449
+internal/transport/ssh_test.go:dotfiles-generic-secret-assignment:311
+internal/transport/ssh_test.go:dotfiles-generic-secret-assignment:312
+internal/transport/ssh_test.go:dotfiles-generic-secret-assignment:397
+internal/transport/ssh_test.go:dotfiles-generic-secret-assignment:423
+internal/transport/ssh_test.go:dotfiles-generic-secret-assignment:429

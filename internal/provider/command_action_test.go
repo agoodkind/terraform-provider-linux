@@ -15,12 +15,17 @@ func TestAccCommandAction(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = testClient(t).Run(context.Background(), "rm -rf "+path.Dir(marker), nil)
 	})
-	resource.Test(t, resource.TestCase{
-		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_14_0)},
-		ProtoV6ProviderFactories: testAccProviders,
-		Steps: []resource.TestStep{
-			{
-				Config: fmt.Sprintf(`
+	resource.Test(
+		t,
+		resource.TestCase{
+			TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+				tfversion.SkipBelow(tfversion.Version1_14_0),
+			},
+			ProtoV6ProviderFactories: testAccProviders,
+			Steps: []resource.TestStep{
+				{
+					Config: fmt.Sprintf(
+						`
 action "linux_command" "touch" {
   config {
     command     = "mkdir -p \"$(dirname \"$MARKER\")\" && touch \"$MARKER\""
@@ -38,9 +43,12 @@ resource "terraform_data" "trigger" {
     }
   }
 }
-`, marker),
-				Check: checkRemoteExists(t, marker),
+`,
+						marker,
+					),
+					Check: checkRemoteExists(t, marker),
+				},
 			},
 		},
-	})
+	)
 }

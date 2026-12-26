@@ -27,7 +27,9 @@ var (
 	_ resource.ResourceWithModifyPlan = (*partitionResource)(nil)
 )
 
-var guidPattern = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+var guidPattern = regexp.MustCompile(
+	`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`,
+)
 
 // NewPartitionResource returns the linux_partition resource.
 func NewPartitionResource() resource.Resource {
@@ -55,11 +57,17 @@ func (m *partitionModel) wantSize() int64 {
 	if m.Size.IsNull() || m.Size.IsUnknown() {
 		return 0
 	}
+
 	size, _ := system.ParseSize(m.Size.ValueString()) // Validated by the schema.
+
 	return size
 }
 
-func (r *partitionResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *partitionResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_partition"
 }
 
@@ -68,11 +76,17 @@ func partitionTypeNames() []string {
 	for name := range system.PartitionTypes {
 		names = append(names, name)
 	}
+
 	sort.Strings(names)
+
 	return names
 }
 
-func (r *partitionResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *partitionResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Makes sure a partition exists on a disk, with `sfdisk`. Only GPT partition tables are supported.\n\n" +
 			"Existing data is never overwritten: a partition that already exists is kept as it is, apart from its type, its name and growing it; " +
@@ -103,14 +117,19 @@ func (r *partitionResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Validators: []validator.String{sizeValidator{}},
 			},
 			"type": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             stringdefault.StaticString("linux"),
-				MarkdownDescription: "Partition type: " + strings.Join(quoteAll(partitionTypeNames()), ", ") + ", or a GPT type GUID. Defaults to `linux`.",
-				Validators: []validator.String{stringvalidator.Any(
-					stringvalidator.OneOf(partitionTypeNames()...),
-					stringvalidator.RegexMatches(guidPattern, "must be a GUID"),
-				)},
+				Optional: true,
+				Computed: true,
+				Default:  stringdefault.StaticString("linux"),
+				MarkdownDescription: "Partition type: " + strings.Join(
+					quoteAll(partitionTypeNames()),
+					", ",
+				) + ", or a GPT type GUID. Defaults to `linux`.",
+				Validators: []validator.String{
+					stringvalidator.Any(
+						stringvalidator.OneOf(partitionTypeNames()...),
+						stringvalidator.RegexMatches(guidPattern, "must be a GUID"),
+					),
+				},
 			},
 			"name": schema.StringAttribute{
 				Optional:            true,
@@ -135,23 +154,36 @@ func (r *partitionResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 
 // ModifyPlan keeps the computed attributes of a partition that stays in
 // place, and plans growing it.
-func (r *partitionResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+func (r *partitionResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
 		return
 	}
+
 	var plan, state partitionModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if !plan.Device.Equal(state.Device) || !plan.Number.Equal(state.Number) {
 		for _, attr := range []string{"path", "uuid"} {
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(attr), types.StringUnknown())...)
+			resp.Diagnostics.Append(
+				resp.Plan.SetAttribute(ctx, path.Root(attr), types.StringUnknown())...,
+			)
 		}
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("size_bytes"), types.Int64Unknown())...)
+
+		resp.Diagnostics.Append(
+			resp.Plan.SetAttribute(ctx, path.Root("size_bytes"), types.Int64Unknown())...,
+		)
+
 		return
 	}
+
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("path"), state.Path)...)
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("uuid"), state.UUID)...)
 
@@ -161,56 +193,86 @@ func (r *partitionResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	} else if want := plan.wantSize(); want > 0 {
 		switch current := state.SizeBytes.ValueInt64(); {
 		case want < current:
-			resp.Diagnostics.AddAttributeError(path.Root("size"), "Partitions cannot shrink",
-				fmt.Sprintf("Partition %d of %s is %d bytes, more than %s: shrinking partitions is not supported.",
-					plan.Number.ValueInt64(), plan.Device.ValueString(), current, plan.Size.ValueString()))
+			resp.Diagnostics.AddAttributeError(
+				path.Root("size"),
+				"Partitions cannot shrink",
+				fmt.Sprintf(
+					"Partition %d of %s is %d bytes, more than %s: shrinking partitions is not supported.",
+					plan.Number.ValueInt64(),
+					plan.Device.ValueString(),
+					current,
+					plan.Size.ValueString(),
+				),
+			)
 		case want > current:
 			sizeBytes = types.Int64Unknown()
 		}
 	} else if r.client != nil {
 		// Grow into free space, for instance after the disk was enlarged.
 		// Errors are reported when the resource is applied.
-		if disk, err := r.client.DeviceInfoNow(ctx, plan.Device.ValueString()); err == nil && disk.Table != nil {
-			if p := disk.Table.Partition(int(plan.Number.ValueInt64())); p != nil && system.PartitionGrowable(disk, p) {
+		if disk, err := r.client.DeviceInfoNow(ctx, plan.Device.ValueString()); err == nil &&
+			disk.Table != nil {
+			if p := disk.Table.Partition(int(plan.Number.ValueInt64())); p != nil &&
+				system.PartitionGrowable(disk, p) {
 				sizeBytes = types.Int64Unknown()
 			}
 		}
 	}
+
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("size_bytes"), sizeBytes)...)
 }
 
-func (r *partitionResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *partitionResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan partitionModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	dev := plan.Device.ValueString()
 	number := int(plan.Number.ValueInt64())
-	disk, created, err := r.client.EnsurePartition(ctx, dev, system.PartitionSpec{
-		Number: number,
-		Size:   plan.wantSize(),
-		Type:   plan.Type.ValueString(),
-		Name:   plan.Name.ValueString(),
-	})
+	disk, created, err := r.client.EnsurePartition(
+		ctx,
+		dev,
+		system.PartitionSpec{
+			Number: number,
+			Size:   plan.wantSize(),
+			Type:   plan.Type.ValueString(),
+			Name:   plan.Name.ValueString(),
+		},
+	)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot create partition", err.Error())
 		return
 	}
+
 	if !created {
 		// The partition already existed: adopt it, without touching its
 		// content.
 		p := disk.Table.Partition(number)
 		size := disk.SectorSize * p.Size
 		if want := plan.wantSize(); want > 0 && want < size {
-			resp.Diagnostics.AddWarning("Existing partition kept",
-				fmt.Sprintf("Partition %d of %s already exists and is larger than %s: it is kept at its size.", number, dev, plan.Size.ValueString()))
+			resp.Diagnostics.AddWarning(
+				"Existing partition kept",
+				fmt.Sprintf(
+					"Partition %d of %s already exists and is larger than %s: it is kept at its size.",
+					number,
+					dev,
+					plan.Size.ValueString(),
+				),
+			)
 		}
+
 		r.reconcile(ctx, &plan, disk, p, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
 		}
 	}
+
 	plan.ID = types.StringValue(fmt.Sprintf("%s:%d", dev, number))
 	r.refresh(ctx, &plan, &resp.Diagnostics)
 	if !resp.Diagnostics.HasError() {
@@ -220,7 +282,13 @@ func (r *partitionResource) Create(ctx context.Context, req resource.CreateReque
 
 // reconcile brings partition p, which exists, in line with m: its type,
 // its name and its size, which can only grow.
-func (r *partitionResource) reconcile(ctx context.Context, m *partitionModel, disk *system.DeviceInfo, p *system.Partition, diags diagAdder) {
+func (r *partitionResource) reconcile(
+	ctx context.Context,
+	m *partitionModel,
+	disk *system.DeviceInfo,
+	p *system.Partition,
+	diags diagAdder,
+) {
 	dev := m.Device.ValueString()
 	number := int(m.Number.ValueInt64())
 	if !strings.EqualFold(p.Type, system.PartitionTypeGUID(m.Type.ValueString())) {
@@ -229,12 +297,14 @@ func (r *partitionResource) reconcile(ctx context.Context, m *partitionModel, di
 			return
 		}
 	}
+
 	if !m.Name.IsNull() && p.Name != m.Name.ValueString() {
 		if err := r.client.SetPartitionName(ctx, dev, number, m.Name.ValueString()); err != nil {
 			diags.AddError("Cannot change partition name", err.Error())
 			return
 		}
 	}
+
 	want := m.wantSize()
 	if (want == 0 && system.PartitionGrowable(disk, p)) || want > disk.SectorSize*p.Size {
 		if err := r.client.GrowPartition(ctx, dev, number, want); err != nil {
@@ -256,14 +326,24 @@ func (r *partitionResource) refresh(ctx context.Context, m *partitionModel, diag
 		diags.AddError("Cannot read partition", err.Error())
 		return
 	}
+
 	var p *system.Partition
 	if disk.Table != nil {
 		p = disk.Table.Partition(int(m.Number.ValueInt64()))
 	}
+
 	if p == nil {
-		diags.AddError("Cannot read partition", fmt.Sprintf("partition %d of %s does not exist", m.Number.ValueInt64(), m.Device.ValueString()))
+		diags.AddError(
+			"Cannot read partition",
+			fmt.Sprintf(
+				"partition %d of %s does not exist",
+				m.Number.ValueInt64(),
+				m.Device.ValueString(),
+			),
+		)
 		return
 	}
+
 	setPartitionState(m, disk, p)
 }
 
@@ -274,63 +354,95 @@ func setPartitionState(m *partitionModel, disk *system.DeviceInfo, p *system.Par
 	if !strings.EqualFold(system.PartitionTypeGUID(m.Type.ValueString()), p.Type) {
 		m.Type = types.StringValue(strings.ToUpper(p.Type))
 	}
+
 	if !m.Name.IsNull() {
 		m.Name = types.StringValue(p.Name)
 	}
 }
 
-func (r *partitionResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *partitionResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state partitionModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	disk, err := r.client.DeviceInfoNow(ctx, state.Device.ValueString())
 	if system.IsNotExist(err) {
-		resp.Diagnostics.AddWarning("Disk not found",
-			fmt.Sprintf("%s does not exist: the partition will be created when it is back.", state.Device.ValueString()))
+		resp.Diagnostics.AddWarning(
+			"Disk not found",
+			fmt.Sprintf(
+				"%s does not exist: the partition will be created when it is back.",
+				state.Device.ValueString(),
+			),
+		)
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read partition", err.Error())
 		return
 	}
+
 	var p *system.Partition
 	if disk.Table != nil {
 		p = disk.Table.Partition(int(state.Number.ValueInt64()))
 	}
+
 	if p == nil {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	setPartitionState(&state, disk, p)
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *partitionResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *partitionResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan partitionModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	disk, err := r.client.DeviceInfo(ctx, plan.Device.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read partition", err.Error())
 		return
 	}
+
 	var p *system.Partition
 	if disk.Table != nil {
 		p = disk.Table.Partition(int(plan.Number.ValueInt64()))
 	}
+
 	if p == nil {
-		resp.Diagnostics.AddError("Cannot update partition", fmt.Sprintf("partition %d of %s does not exist", plan.Number.ValueInt64(), plan.Device.ValueString()))
+		resp.Diagnostics.AddError(
+			"Cannot update partition",
+			fmt.Sprintf(
+				"partition %d of %s does not exist",
+				plan.Number.ValueInt64(),
+				plan.Device.ValueString(),
+			),
+		)
 		return
 	}
+
 	r.reconcile(ctx, &plan, disk, p, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	r.refresh(ctx, &plan, &resp.Diagnostics)
 	if !resp.Diagnostics.HasError() {
 		resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
@@ -338,7 +450,11 @@ func (r *partitionResource) Update(ctx context.Context, req resource.UpdateReque
 }
 
 // Delete leaves the partition on the disk: deleting it would lose its data.
-func (r *partitionResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {
+func (r *partitionResource) Delete(
+	context.Context,
+	resource.DeleteRequest,
+	*resource.DeleteResponse,
+) {
 }
 
 // sizeValidator checks sizes such as 20G.
@@ -352,10 +468,15 @@ func (v sizeValidator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
-func (sizeValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (sizeValidator) ValidateString(
+	_ context.Context,
+	req validator.StringRequest,
+	resp *validator.StringResponse,
+) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
+
 	if _, err := system.ParseSize(req.ConfigValue.ValueString()); err != nil {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid size", err.Error()+".")
 	}

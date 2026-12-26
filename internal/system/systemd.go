@@ -24,7 +24,10 @@ func (s *UnitStatus) Exists() bool {
 
 // Active reports whether the unit is running or about to.
 func (s *UnitStatus) Active() bool {
-	return slices.Contains([]string{"active", "activating", "reloading", "refreshing"}, s.ActiveState)
+	return slices.Contains(
+		[]string{"active", "activating", "reloading", "refreshing"},
+		s.ActiveState,
+	)
 }
 
 // Enabled reports whether the unit starts at boot.
@@ -40,23 +43,36 @@ func (s *UnitStatus) Masked() bool {
 // CanBeEnabled reports whether systemctl enable and disable change the unit.
 // They do not for static, generated or transient units, for instance.
 func (s *UnitStatus) CanBeEnabled() bool {
-	return slices.Contains([]string{"enabled", "enabled-runtime", "disabled", "linked", "linked-runtime"}, s.UnitFileState)
+	return slices.Contains(
+		[]string{"enabled", "enabled-runtime", "disabled", "linked", "linked-runtime"},
+		s.UnitFileState,
+	)
 }
 
 // UnitStatus returns the state of unit.
 func (c *Client) UnitStatus(ctx context.Context, unit string) (*UnitStatus, error) {
-	out, err := c.exec(ctx, "exec "+transport.Join(
-		"systemctl", "show", "--no-pager",
-		"--property=LoadState,ActiveState,SubState,UnitFileState", "--", unit,
-	), nil)
+	out, err := c.exec(
+		ctx,
+		"exec "+transport.Join(
+			"systemctl",
+			"show",
+			"--no-pager",
+			"--property=LoadState,ActiveState,SubState,UnitFileState",
+			"--",
+			unit,
+		),
+		nil,
+	)
 	if err != nil {
 		return nil, wrap(err, "systemctl show", unit)
 	}
+
 	return parseUnitStatus(string(out)), nil
 }
 
 func parseUnitStatus(out string) *UnitStatus {
 	status := &UnitStatus{}
+
 	scanner := bufio.NewScanner(strings.NewReader(out))
 	for scanner.Scan() {
 		key, value, _ := strings.Cut(scanner.Text(), "=")
@@ -71,6 +87,7 @@ func parseUnitStatus(out string) *UnitStatus {
 			status.UnitFileState = value
 		}
 	}
+
 	return status
 }
 
@@ -82,6 +99,8 @@ func (c *Client) Systemctl(ctx context.Context, command string, units ...string)
 		// Unit names may start with a dash, like -.mount.
 		args = append(append(args, "--"), units...)
 	}
+
 	_, err := c.exec(ctx, "exec "+transport.Join(args...), nil)
+
 	return wrap(err, "systemctl", command+" "+strings.Join(units, " "))
 }

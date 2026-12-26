@@ -31,12 +31,20 @@ func clientFrom(data any, diags *diag.Diagnostics) *system.Client {
 	if data == nil {
 		return nil
 	}
+
 	client, ok := data.(*system.Client)
 	if !ok {
-		diags.AddError("Unexpected provider data",
-			fmt.Sprintf("Expected *system.Client, got %T. Please report this issue to the provider developers.", data))
+		diags.AddError(
+			"Unexpected provider data",
+			fmt.Sprintf(
+				"Expected *system.Client, got %T. Please report this issue to the provider developers.",
+				data,
+			),
+		)
+
 		return nil
 	}
+
 	return client
 }
 
@@ -44,7 +52,11 @@ type resourceBase struct {
 	client *system.Client
 }
 
-func (b *resourceBase) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (b *resourceBase) Configure(
+	_ context.Context,
+	req resource.ConfigureRequest,
+	resp *resource.ConfigureResponse,
+) {
 	b.client = clientFrom(req.ProviderData, &resp.Diagnostics)
 }
 
@@ -52,7 +64,11 @@ type dataSourceBase struct {
 	client *system.Client
 }
 
-func (b *dataSourceBase) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
+func (b *dataSourceBase) Configure(
+	_ context.Context,
+	req datasource.ConfigureRequest,
+	resp *datasource.ConfigureResponse,
+) {
 	b.client = clientFrom(req.ProviderData, &resp.Diagnostics)
 }
 
@@ -60,18 +76,28 @@ type actionBase struct {
 	client *system.Client
 }
 
-func (b *actionBase) Configure(_ context.Context, req action.ConfigureRequest, resp *action.ConfigureResponse) {
+func (b *actionBase) Configure(
+	_ context.Context,
+	req action.ConfigureRequest,
+	resp *action.ConfigureResponse,
+) {
 	b.client = clientFrom(req.ProviderData, &resp.Diagnostics)
 }
 
 // Validators shared by the schemas.
 var (
-	modeValidator = stringvalidator.RegexMatches(regexp.MustCompile(`^[0-7]{3,4}$`),
-		`must be permission bits in octal, such as "644" or "0755"`)
-	unitNameValidator = stringvalidator.RegexMatches(regexp.MustCompile(`^[A-Za-z0-9:_.@\\-]+$`),
-		`must be a systemd unit name, such as "nginx.service"`)
-	envNameValidator = stringvalidator.RegexMatches(regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`),
-		"must be a valid environment variable name")
+	modeValidator = stringvalidator.RegexMatches(
+		regexp.MustCompile(`^[0-7]{3,4}$`),
+		`must be permission bits in octal, such as "644" or "0755"`,
+	)
+	unitNameValidator = stringvalidator.RegexMatches(
+		regexp.MustCompile(`^[A-Za-z0-9:_.@\\-]+$`),
+		`must be a systemd unit name, such as "nginx.service"`,
+	)
+	envNameValidator = stringvalidator.RegexMatches(
+		regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`),
+		"must be a valid environment variable name",
+	)
 )
 
 // pathValidator checks that a path is absolute and canonical.
@@ -85,13 +111,21 @@ func (v pathValidator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
-func (pathValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (pathValidator) ValidateString(
+	_ context.Context,
+	req validator.StringRequest,
+	resp *validator.StringResponse,
+) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
+
 	if err := system.CheckPath(req.ConfigValue.ValueString()); err != nil {
-		resp.Diagnostics.AddAttributeError(req.Path, "Invalid path",
-			fmt.Sprintf("%q %s.", req.ConfigValue.ValueString(), err))
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			"Invalid path",
+			fmt.Sprintf("%q %s.", req.ConfigValue.ValueString(), err),
+		)
 	}
 }
 
@@ -106,13 +140,24 @@ func (v durationValidator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
-func (durationValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (durationValidator) ValidateString(
+	_ context.Context,
+	req validator.StringRequest,
+	resp *validator.StringResponse,
+) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
+
 	if d, err := time.ParseDuration(req.ConfigValue.ValueString()); err != nil || d <= 0 {
-		resp.Diagnostics.AddAttributeError(req.Path, "Invalid duration",
-			fmt.Sprintf(`%q is not a positive duration such as "30s" or "2m".`, req.ConfigValue.ValueString()))
+		resp.Diagnostics.AddAttributeError(
+			req.Path,
+			"Invalid duration",
+			fmt.Sprintf(
+				`%q is not a positive duration such as "30s" or "2m".`,
+				req.ConfigValue.ValueString(),
+			),
+		)
 	}
 }
 
@@ -127,10 +172,15 @@ func (v base64Validator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
-func (base64Validator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (base64Validator) ValidateString(
+	_ context.Context,
+	req validator.StringRequest,
+	resp *validator.StringResponse,
+) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
+
 	if _, err := base64.StdEncoding.DecodeString(req.ConfigValue.ValueString()); err != nil {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid base64", err.Error())
 	}
@@ -147,10 +197,15 @@ func (v regexValidator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
-func (regexValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (regexValidator) ValidateString(
+	_ context.Context,
+	req validator.StringRequest,
+	resp *validator.StringResponse,
+) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
+
 	if _, err := regexp.Compile(req.ConfigValue.ValueString()); err != nil {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid regular expression", err.Error())
 	}
@@ -162,6 +217,7 @@ func optionalRegexp(v types.String) *regexp.Regexp {
 	if v.IsNull() || v.IsUnknown() {
 		return nil
 	}
+
 	return regexp.MustCompile(v.ValueString())
 }
 
@@ -185,6 +241,7 @@ func markCreated(ctx context.Context, private privateSetter, diags *diag.Diagnos
 func wasCreated(ctx context.Context, private privateGetter, diags *diag.Diagnostics) bool {
 	value, d := private.GetKey(ctx, createdKey)
 	diags.Append(d...)
+
 	return string(value) == "true"
 }
 
@@ -194,6 +251,7 @@ func int64Value(s string) types.Int64 {
 	if err != nil {
 		return types.Int64Unknown()
 	}
+
 	return types.Int64Value(n)
 }
 
@@ -202,6 +260,7 @@ func knownInt64(v types.Int64) string {
 	if v.IsNull() || v.IsUnknown() {
 		return ""
 	}
+
 	return strconv.FormatInt(v.ValueInt64(), 10)
 }
 
@@ -209,19 +268,23 @@ func knownInt64(v types.Int64) string {
 // mode, so that "644" does not show as a change to "0644".
 func modeValue(prior types.String, actual string) types.String {
 	if !prior.IsNull() && !prior.IsUnknown() {
-		if mode, err := system.ParseMode(prior.ValueString()); err == nil && system.FormatMode(mode) == actual {
+		if mode, err := system.ParseMode(prior.ValueString()); err == nil &&
+			system.FormatMode(mode) == actual {
 			return prior
 		}
 	}
+
 	return types.StringValue(actual)
 }
 
 // ownerValue returns the owner or group to store: prior when it is the name
 // or the ID of the actual one, the name otherwise.
 func ownerValue(prior types.String, name, id string) types.String {
-	if !prior.IsNull() && !prior.IsUnknown() && (prior.ValueString() == name || prior.ValueString() == id) {
+	if !prior.IsNull() && !prior.IsUnknown() &&
+		(prior.ValueString() == name || prior.ValueString() == id) {
 		return prior
 	}
+
 	return types.StringValue(name)
 }
 
@@ -230,6 +293,7 @@ func knownString(v types.String) string {
 	if v.IsNull() || v.IsUnknown() {
 		return ""
 	}
+
 	return v.ValueString()
 }
 
@@ -238,8 +302,10 @@ func stringMap(ctx context.Context, m types.Map, diags *diag.Diagnostics) map[st
 	if m.IsNull() || m.IsUnknown() {
 		return nil
 	}
+
 	out := make(map[string]string, len(m.Elements()))
 	diags.Append(m.ElementsAs(ctx, &out, false)...)
+
 	return out
 }
 
@@ -251,6 +317,7 @@ func addCommandError(diags *diag.Diagnostics, summary string, res *transport.Res
 			detail += "\n\nstdout:\n" + out
 		}
 	}
+
 	diags.AddError(summary, detail)
 }
 
@@ -263,5 +330,6 @@ func sha256Hex(data []byte) string {
 func randomID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
+
 	return hex.EncodeToString(b)
 }

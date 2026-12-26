@@ -30,15 +30,26 @@ type commandActionModel struct {
 	WorkingDirectory types.String `tfsdk:"working_directory"`
 }
 
-func (a *commandAction) Metadata(_ context.Context, req action.MetadataRequest, resp *action.MetadataResponse) {
+func (a *commandAction) Metadata(
+	_ context.Context,
+	req action.MetadataRequest,
+	resp *action.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_command"
 }
 
-func (a *commandAction) Schema(_ context.Context, _ action.SchemaRequest, resp *action.SchemaResponse) {
+func (a *commandAction) Schema(
+	_ context.Context,
+	_ action.SchemaRequest,
+	resp *action.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Runs a shell script with `/bin/sh`, for instance after a resource changes. Requires Terraform 1.14 or later.",
 		Attributes: map[string]schema.Attribute{
-			"command": schema.StringAttribute{Required: true, MarkdownDescription: "Script to run."},
+			"command": schema.StringAttribute{
+				Required:            true,
+				MarkdownDescription: "Script to run.",
+			},
 			"environment": schema.MapAttribute{
 				Optional:            true,
 				ElementType:         types.StringType,
@@ -54,12 +65,17 @@ func (a *commandAction) Schema(_ context.Context, _ action.SchemaRequest, resp *
 	}
 }
 
-func (a *commandAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *action.InvokeResponse) {
+func (a *commandAction) Invoke(
+	ctx context.Context,
+	req action.InvokeRequest,
+	resp *action.InvokeResponse,
+) {
 	var m commandActionModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	cmd := system.Command{
 		Script: m.Command.ValueString(),
 		Env:    stringMap(ctx, m.Environment, &resp.Diagnostics),
@@ -68,11 +84,13 @@ func (a *commandAction) Invoke(ctx context.Context, req action.InvokeRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	res, err := a.client.RunCommand(ctx, cmd)
 	if err != nil {
 		addCommandError(&resp.Diagnostics, "Command failed", res, err)
 		return
 	}
+
 	if out := strings.TrimSpace(string(res.Stdout)); out != "" {
 		resp.SendProgress(action.InvokeProgressEvent{Message: out})
 	}

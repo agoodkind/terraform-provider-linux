@@ -56,12 +56,16 @@ func (m *fileModel) data() ([]byte, bool, error) {
 		if m.ContentBase64.IsUnknown() {
 			return nil, false, nil
 		}
+
 		data, err := base64.StdEncoding.DecodeString(m.ContentBase64.ValueString())
+
 		return data, true, err
 	}
+
 	if m.Content.IsUnknown() {
 		return nil, false, nil
 	}
+
 	return []byte(m.Content.ValueString()), true, nil
 }
 
@@ -73,11 +77,19 @@ func (m *fileModel) attributes() system.Attributes {
 	}
 }
 
-func (r *fileResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *fileResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_file"
 }
 
-func (r *fileResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *fileResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a file: its content, permissions and ownership. The file is replaced atomically, so readers never see it half written.",
 		Attributes: map[string]schema.Attribute{
@@ -142,54 +154,84 @@ func (r *fileResource) ConfigValidators(context.Context) []resource.ConfigValida
 	}
 }
 
-func (r *fileResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+func (r *fileResource) ModifyPlan(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	resp *resource.ModifyPlanResponse,
+) {
 	if req.Plan.Raw.IsNull() {
 		return
 	}
+
 	var plan fileModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	data, known, err := plan.data()
 	if err != nil {
 		return // Reported by the validator.
 	}
+
 	sum := types.StringUnknown()
 	if known {
 		sum = types.StringValue(sha256Hex(data))
 	}
+
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("sha256"), sum)...)
 }
 
-func (r *fileResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *fileResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan fileModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	data, _, err := plan.data()
 	if err != nil {
-		resp.Diagnostics.AddAttributeError(path.Root("content_base64"), "Invalid base64 content", err.Error())
+		resp.Diagnostics.AddAttributeError(
+			path.Root("content_base64"),
+			"Invalid base64 content",
+			err.Error(),
+		)
 		return
 	}
+
 	p := plan.Path.ValueString()
-	if err := r.client.WriteFile(ctx, p, bytes.NewReader(data), plan.attributes(), plan.CreateParents.ValueBool()); err != nil {
+	if err := r.client.WriteFile(
+		ctx,
+		p,
+		bytes.NewReader(data),
+		plan.attributes(),
+		plan.CreateParents.ValueBool(),
+	); err != nil {
 		resp.Diagnostics.AddError("Cannot create file", err.Error())
 		return
 	}
+
 	plan.ID = plan.Path
 	plan.SHA256 = types.StringValue(sha256Hex(data))
 	r.refreshAttributes(ctx, &plan, resp.Diagnostics.AddError)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *fileResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *fileResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state fileModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	p := state.Path.ValueString()
 
 	info, err := r.client.Stat(ctx, p)
@@ -197,14 +239,20 @@ func (r *fileResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
 		return
 	}
+
 	if info.Type != system.TypeFile {
 		// Recreating the resource replaces whatever is there with a file.
-		resp.Diagnostics.AddWarning("Not a regular file", fmt.Sprintf("%s is a %s, it will be replaced by a file.", p, info.Type))
+		resp.Diagnostics.AddWarning(
+			"Not a regular file",
+			fmt.Sprintf("%s is a %s, it will be replaced by a file.", p, info.Type),
+		)
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
@@ -214,17 +262,20 @@ func (r *fileResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
 		return
 	}
+
 	if sum != state.SHA256.ValueString() {
 		data, err := r.client.ReadFile(ctx, p)
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot read file", err.Error())
 			return
 		}
+
 		if !state.ContentBase64.IsNull() || (state.Content.IsNull() && !utf8.Valid(data)) {
 			state.ContentBase64 = types.StringValue(base64.StdEncoding.EncodeToString(data))
 		} else {
 			state.Content = types.StringValue(string(data))
 		}
+
 		state.SHA256 = types.StringValue(sha256Hex(data))
 	}
 
@@ -235,29 +286,47 @@ func (r *fileResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	if state.CreateParents.IsNull() {
 		state.CreateParents = types.BoolValue(true)
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *fileResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *fileResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan, state fileModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	data, _, err := plan.data()
 	if err != nil {
-		resp.Diagnostics.AddAttributeError(path.Root("content_base64"), "Invalid base64 content", err.Error())
+		resp.Diagnostics.AddAttributeError(
+			path.Root("content_base64"),
+			"Invalid base64 content",
+			err.Error(),
+		)
 		return
 	}
+
 	p := plan.Path.ValueString()
 	sum := sha256Hex(data)
 
 	if sum != state.SHA256.ValueString() {
-		err = r.client.WriteFile(ctx, p, bytes.NewReader(data), plan.attributes(), plan.CreateParents.ValueBool())
+		err = r.client.WriteFile(
+			ctx,
+			p,
+			bytes.NewReader(data),
+			plan.attributes(),
+			plan.CreateParents.ValueBool(),
+		)
 	} else if plan.attributes() != state.attributes() {
 		err = r.client.SetAttributes(ctx, p, plan.attributes())
 	}
+
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot update file", err.Error())
 		return
@@ -268,33 +337,51 @@ func (r *fileResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *fileResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *fileResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state fileModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	if err := r.client.Remove(ctx, state.Path.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Cannot delete file", err.Error())
 	}
 }
 
-func (r *fileResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+func (r *fileResource) ImportState(
+	ctx context.Context,
+	req resource.ImportStateRequest,
+	resp *resource.ImportStateResponse,
+) {
 	if err := system.CheckPath(req.ID); err != nil {
-		resp.Diagnostics.AddError("Invalid import ID", fmt.Sprintf("The ID must be the path of the file: %q %s.", req.ID, err))
+		resp.Diagnostics.AddError(
+			"Invalid import ID",
+			fmt.Sprintf("The ID must be the path of the file: %q %s.", req.ID, err),
+		)
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("path"), req.ID)...)
 }
 
 // refreshAttributes stores the actual mode, owner and group of the file.
-func (r *fileResource) refreshAttributes(ctx context.Context, m *fileModel, addError func(string, string)) {
+func (r *fileResource) refreshAttributes(
+	ctx context.Context,
+	m *fileModel,
+	addError func(string, string),
+) {
 	info, err := r.client.Stat(ctx, m.Path.ValueString())
 	if err != nil {
 		addError("Cannot read file", err.Error())
 		return
 	}
+
 	m.Mode = modeValue(m.Mode, info.Mode)
 	m.Owner = ownerValue(m.Owner, info.Owner, info.UID)
 	m.Group = ownerValue(m.Group, info.Group, info.GID)

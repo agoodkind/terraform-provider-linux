@@ -19,7 +19,10 @@ import (
 
 var _ resource.ResourceWithConfigure = (*cronJobResource)(nil)
 
-var singleLine = stringvalidator.RegexMatches(regexp.MustCompile(`^[^\n]+$`), "must be a single, non-empty line")
+var singleLine = stringvalidator.RegexMatches(
+	regexp.MustCompile(`^[^\n]+$`),
+	"must be a single, non-empty line",
+)
 
 // NewCronJobResource returns the linux_cron_job resource.
 func NewCronJobResource() resource.Resource {
@@ -41,6 +44,7 @@ type cronJobModel struct {
 
 func (m *cronJobModel) job() textedit.CronJob {
 	schedule, _ := textedit.ParseSchedule(m.Schedule.ValueString())
+
 	return textedit.CronJob{
 		Name:     m.Name.ValueString(),
 		Schedule: schedule,
@@ -49,11 +53,19 @@ func (m *cronJobModel) job() textedit.CronJob {
 	}
 }
 
-func (r *cronJobResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+func (r *cronJobResource) Metadata(
+	_ context.Context,
+	req resource.MetadataRequest,
+	resp *resource.MetadataResponse,
+) {
 	resp.TypeName = req.ProviderTypeName + "_cron_job"
 }
 
-func (r *cronJobResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+func (r *cronJobResource) Schema(
+	_ context.Context,
+	_ resource.SchemaRequest,
+	resp *resource.SchemaResponse,
+) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a job in the crontab of a user, like Ansible's `cron`. The job is tagged with a `# Terraform: <name>` comment, " +
 			"and the other entries of the crontab are left untouched. Requires `crontab` on the host.",
@@ -95,73 +107,109 @@ func (r *cronJobResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	}
 }
 
-func (r *cronJobResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+func (r *cronJobResource) Create(
+	ctx context.Context,
+	req resource.CreateRequest,
+	resp *resource.CreateResponse,
+) {
 	var plan cronJobModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() || !r.set(ctx, &plan, resp.Diagnostics.AddError) {
 		return
 	}
+
 	plan.ID = types.StringValue(plan.User.ValueString() + ":" + plan.Name.ValueString())
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *cronJobResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+func (r *cronJobResource) Read(
+	ctx context.Context,
+	req resource.ReadRequest,
+	resp *resource.ReadResponse,
+) {
 	var state cronJobModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	crontab, err := r.client.Crontab(ctx, state.User.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read crontab", err.Error())
 		return
 	}
+
 	job, ok := textedit.FindCronJob(crontab, state.Name.ValueString())
 	if !ok {
 		resp.State.RemoveResource(ctx)
 		return
 	}
+
 	if job.Schedule != state.job().Schedule {
 		state.Schedule = types.StringValue(job.Schedule)
 	}
+
 	state.Command = types.StringValue(job.Command)
 	state.Disabled = types.BoolValue(job.Disabled)
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-func (r *cronJobResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+func (r *cronJobResource) Update(
+	ctx context.Context,
+	req resource.UpdateRequest,
+	resp *resource.UpdateResponse,
+) {
 	var plan cronJobModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() || !r.set(ctx, &plan, resp.Diagnostics.AddError) {
 		return
 	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-func (r *cronJobResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+func (r *cronJobResource) Delete(
+	ctx context.Context,
+	req resource.DeleteRequest,
+	resp *resource.DeleteResponse,
+) {
 	var state cronJobModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
 	name := state.Name.ValueString()
-	_, err := r.client.EditCrontab(ctx, state.User.ValueString(), func(crontab string) (string, error) {
-		return textedit.RemoveCronJob(crontab, name), nil
-	})
+	_, err := r.client.EditCrontab(
+		ctx,
+		state.User.ValueString(),
+		func(crontab string) (string, error) {
+			return textedit.RemoveCronJob(crontab, name), nil
+		},
+	)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot remove cron job", err.Error())
 	}
 }
 
-func (r *cronJobResource) set(ctx context.Context, m *cronJobModel, addError func(string, string)) bool {
+func (r *cronJobResource) set(
+	ctx context.Context,
+	m *cronJobModel,
+	addError func(string, string),
+) bool {
 	job := m.job()
-	_, err := r.client.EditCrontab(ctx, m.User.ValueString(), func(crontab string) (string, error) {
-		return textedit.SetCronJob(crontab, job), nil
-	})
+	_, err := r.client.EditCrontab(
+		ctx,
+		m.User.ValueString(),
+		func(crontab string) (string, error) {
+			return textedit.SetCronJob(crontab, job), nil
+		},
+	)
 	if err != nil {
 		addError("Cannot write cron job", err.Error())
 		return false
 	}
+
 	return true
 }
 
@@ -176,10 +224,15 @@ func (v scheduleValidator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
-func (scheduleValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (scheduleValidator) ValidateString(
+	_ context.Context,
+	req validator.StringRequest,
+	resp *validator.StringResponse,
+) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
+
 	if _, err := textedit.ParseSchedule(req.ConfigValue.ValueString()); err != nil {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid schedule", fmt.Sprintf("%s.", err))
 	}
