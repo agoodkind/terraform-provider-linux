@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"unicode/utf8"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -17,9 +20,16 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/labbs/terraform-provider-linux/internal/system"
+)
+
+const (
+	contentWOAttribute        = "content_wo"
+	contentWOVersionAttribute = "content_wo_version"
+	appliedSHA256StateKey     = "applied_sha256"
 )
 
 var (
@@ -39,15 +49,17 @@ type fileResource struct {
 }
 
 type fileModel struct {
-	ID            types.String `tfsdk:"id"`
-	Path          types.String `tfsdk:"path"`
-	Content       types.String `tfsdk:"content"`
-	ContentBase64 types.String `tfsdk:"content_base64"`
-	Mode          types.String `tfsdk:"mode"`
-	Owner         types.String `tfsdk:"owner"`
-	Group         types.String `tfsdk:"group"`
-	CreateParents types.Bool   `tfsdk:"create_parents"`
-	SHA256        types.String `tfsdk:"sha256"`
+	ID               types.String `tfsdk:"id"`
+	Path             types.String `tfsdk:"path"`
+	Content          types.String `tfsdk:"content"`
+	ContentBase64    types.String `tfsdk:"content_base64"`
+	ContentWO        types.String `tfsdk:"content_wo"`
+	ContentWOVersion types.Int64  `tfsdk:"content_wo_version"`
+	Mode             types.String `tfsdk:"mode"`
+	Owner            types.String `tfsdk:"owner"`
+	Group            types.String `tfsdk:"group"`
+	CreateParents    types.Bool   `tfsdk:"create_parents"`
+	SHA256           types.String `tfsdk:"sha256"`
 }
 
 // data returns the configured content, and whether it is known.
@@ -105,13 +117,34 @@ func (r *fileResource) Schema(
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"content": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "Content of the file, as UTF-8 text. Conflicts with `content_base64`.",
+				Optional: true,
+				MarkdownDescription: "Content of the file, as UTF-8 text. " +
+					"Conflicts with `content_base64` and `content_wo`.",
 			},
 			"content_base64": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "Content of the file, base64-encoded, for binary files. Conflicts with `content`.",
-				Validators:          []validator.String{base64Validator{}},
+				Optional: true,
+				MarkdownDescription: "Content of the file, base64-encoded, for binary files. " +
+					"Conflicts with `content` and `content_wo`.",
+				Validators: []validator.String{base64Validator{}},
+			},
+			contentWOAttribute: schema.StringAttribute{
+				Optional:  true,
+				Sensitive: true,
+				WriteOnly: true,
+				MarkdownDescription: "Write-only UTF-8 content of the file, omitted from plans and state. " +
+					"Conflicts with `content` and `content_base64`. Requires `content_wo_version`.",
+				Validators: []validator.String{
+					stringvalidator.AlsoRequires(path.MatchRoot(contentWOVersionAttribute)),
+				},
+			},
+			contentWOVersionAttribute: schema.Int64Attribute{
+				Optional: true,
+				MarkdownDescription: "Version counter for `content_wo`. " +
+					"Increment this value to write updated `content_wo` to the host. Requires `content_wo`.",
+				Validators: []validator.Int64{
+					int64validator.AtLeast(1),
+					int64validator.AlsoRequires(path.MatchRoot(contentWOAttribute)),
+				},
 			},
 			"mode": schema.StringAttribute{
 				Optional:            true,
@@ -141,8 +174,10 @@ func (r *fileResource) Schema(
 				MarkdownDescription: "Create missing parent directories. They are not removed with the file. Defaults to `true`.",
 			},
 			"sha256": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "SHA-256 digest of the content, hex-encoded. Known at plan time: use it to restart a service when the file changes.",
+				Computed: true,
+				MarkdownDescription: "SHA-256 digest of the content, hex-encoded. " +
+					"Known at plan time for `content` and `content_base64`; " +
+					"computed at apply time when writing `content_wo`.",
 			},
 		},
 	}
@@ -150,7 +185,11 @@ func (r *fileResource) Schema(
 
 func (r *fileResource) ConfigValidators(context.Context) []resource.ConfigValidator {
 	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(path.MatchRoot("content"), path.MatchRoot("content_base64")),
+		resourcevalidator.ExactlyOneOf(
+			path.MatchRoot("content"),
+			path.MatchRoot("content_base64"),
+			path.MatchRoot(contentWOAttribute),
+		),
 	}
 }
 
@@ -169,17 +208,58 @@ func (r *fileResource) ModifyPlan(
 		return
 	}
 
-	data, known, err := plan.data()
-	if err != nil {
-		return // Reported by the validator.
-	}
-
-	sum := types.StringUnknown()
-	if known {
-		sum = types.StringValue(sha256Hex(data))
+	sum, ok := plannedSHA256(ctx, req, plan, &resp.Diagnostics)
+	if !ok || resp.Diagnostics.HasError() {
+		return
 	}
 
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("sha256"), sum)...)
+}
+
+func plannedSHA256(
+	ctx context.Context,
+	req resource.ModifyPlanRequest,
+	plan fileModel,
+	diags *diag.Diagnostics,
+) (types.String, bool) {
+	if plan.ContentWOVersion.IsNull() {
+		data, known, err := plan.data()
+		if err != nil {
+			return types.StringNull(), false // Reported by the validator.
+		}
+
+		if known {
+			return types.StringValue(sha256Hex(data)), true
+		}
+
+		return types.StringUnknown(), true
+	}
+
+	if req.State.Raw.IsNull() {
+		return types.StringUnknown(), true
+	}
+
+	var state fileModel
+	diags.Append(req.State.Get(ctx, &state)...)
+	if diags.HasError() {
+		return types.StringNull(), false
+	}
+
+	appliedHash, privDiags := req.Private.GetKey(ctx, appliedSHA256StateKey)
+	diags.Append(privDiags...)
+	if diags.HasError() {
+		return types.StringNull(), false
+	}
+
+	sameSource := state.Content.IsNull() &&
+		state.ContentBase64.IsNull() &&
+		state.ContentWOVersion.Equal(plan.ContentWOVersion)
+	matchesApplied := decodeAppliedSHA256(appliedHash) == state.SHA256.ValueString()
+	if sameSource && matchesApplied {
+		return state.SHA256, true
+	}
+
+	return types.StringUnknown(), true
 }
 
 func (r *fileResource) Create(
@@ -193,20 +273,16 @@ func (r *fileResource) Create(
 		return
 	}
 
-	data, _, err := plan.data()
-	if err != nil {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("content_base64"),
-			"Invalid base64 content",
-			err.Error(),
-		)
+	data, diags := resolveFileContent(ctx, plan, req.Config)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	p := plan.Path.ValueString()
+	filePath := plan.Path.ValueString()
 	if err := r.client.WriteFile(
 		ctx,
-		p,
+		filePath,
 		bytes.NewReader(data),
 		plan.attributes(),
 		plan.CreateParents.ValueBool(),
@@ -215,9 +291,12 @@ func (r *fileResource) Create(
 		return
 	}
 
+	sum := sha256Hex(data)
 	plan.ID = plan.Path
-	plan.SHA256 = types.StringValue(sha256Hex(data))
+	plan.SHA256 = types.StringValue(sum)
+	plan.ContentWO = types.StringNull()
 	r.refreshAttributes(ctx, &plan, resp.Diagnostics.AddError)
+	setAppliedSHA256(ctx, resp.Private, sum, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -263,7 +342,12 @@ func (r *fileResource) Read(
 		return
 	}
 
-	if sum != state.SHA256.ValueString() {
+	if !state.ContentWOVersion.IsNull() {
+		state.Content = types.StringNull()
+		state.ContentBase64 = types.StringNull()
+		state.ContentWO = types.StringNull()
+		state.SHA256 = types.StringValue(sum)
+	} else if sum != state.SHA256.ValueString() {
 		data, err := r.client.ReadFile(ctx, p)
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot read file", err.Error())
@@ -302,29 +386,32 @@ func (r *fileResource) Update(
 		return
 	}
 
-	data, _, err := plan.data()
-	if err != nil {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("content_base64"),
-			"Invalid base64 content",
-			err.Error(),
-		)
-		return
-	}
+	filePath := plan.Path.ValueString()
+	sum := state.SHA256.ValueString()
+	contentIsCurrent := !plan.SHA256.IsUnknown() && plan.SHA256.Equal(state.SHA256)
 
-	p := plan.Path.ValueString()
-	sum := sha256Hex(data)
+	var err error
+	if !contentIsCurrent {
+		data, diags := resolveFileContent(ctx, plan, req.Config)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
 
-	if sum != state.SHA256.ValueString() {
-		err = r.client.WriteFile(
-			ctx,
-			p,
-			bytes.NewReader(data),
-			plan.attributes(),
-			plan.CreateParents.ValueBool(),
-		)
+		sum = sha256Hex(data)
+		if sum != state.SHA256.ValueString() {
+			err = r.client.WriteFile(
+				ctx,
+				filePath,
+				bytes.NewReader(data),
+				plan.attributes(),
+				plan.CreateParents.ValueBool(),
+			)
+		} else if plan.attributes() != state.attributes() {
+			err = r.client.SetAttributes(ctx, filePath, plan.attributes())
+		}
 	} else if plan.attributes() != state.attributes() {
-		err = r.client.SetAttributes(ctx, p, plan.attributes())
+		err = r.client.SetAttributes(ctx, filePath, plan.attributes())
 	}
 
 	if err != nil {
@@ -333,7 +420,9 @@ func (r *fileResource) Update(
 	}
 
 	plan.SHA256 = types.StringValue(sum)
+	plan.ContentWO = types.StringNull()
 	r.refreshAttributes(ctx, &plan, resp.Diagnostics.AddError)
+	setAppliedSHA256(ctx, resp.Private, sum, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
@@ -363,6 +452,7 @@ func (r *fileResource) ImportState(
 			"Invalid import ID",
 			fmt.Sprintf("The ID must be the path of the file: %q %s.", req.ID, err),
 		)
+
 		return
 	}
 
@@ -385,4 +475,73 @@ func (r *fileResource) refreshAttributes(
 	m.Mode = modeValue(m.Mode, info.Mode)
 	m.Owner = ownerValue(m.Owner, info.Owner, info.UID)
 	m.Group = ownerValue(m.Group, info.Group, info.GID)
+}
+
+func resolveFileContent(
+	ctx context.Context,
+	plan fileModel,
+	config tfsdk.Config,
+) ([]byte, diag.Diagnostics) {
+	if plan.ContentWOVersion.IsNull() {
+		data, _, err := plan.data()
+		if err != nil {
+			var diags diag.Diagnostics
+			diags.AddAttributeError(
+				path.Root("content_base64"),
+				"Invalid base64 content",
+				err.Error(),
+			)
+
+			return nil, diags
+		}
+
+		return data, nil
+	}
+
+	var writeOnlyContent types.String
+	diags := config.GetAttribute(ctx, path.Root(contentWOAttribute), &writeOnlyContent)
+	if diags.HasError() {
+		return nil, diags
+	}
+
+	if writeOnlyContent.IsNull() || writeOnlyContent.IsUnknown() {
+		diags.AddAttributeError(
+			path.Root(contentWOAttribute),
+			"Missing write-only content",
+			"A known value for content_wo is required when content_wo_version is set.",
+		)
+
+		return nil, diags
+	}
+
+	return []byte(writeOnlyContent.ValueString()), diags
+}
+
+type appliedSHA256Document struct {
+	SHA256 string `json:"sha256"`
+}
+
+func setAppliedSHA256(
+	ctx context.Context,
+	private privateSetter,
+	hash string,
+	diags *diag.Diagnostics,
+) {
+	document, err := json.Marshal(appliedSHA256Document{SHA256: hash})
+	if err != nil {
+		diags.AddError("Cannot store applied hash", err.Error())
+
+		return
+	}
+
+	diags.Append(private.SetKey(ctx, appliedSHA256StateKey, document)...)
+}
+
+func decodeAppliedSHA256(document []byte) string {
+	var decoded appliedSHA256Document
+	if err := json.Unmarshal(document, &decoded); err != nil {
+		return ""
+	}
+
+	return decoded.SHA256
 }
