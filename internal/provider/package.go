@@ -6,6 +6,8 @@ import (
 	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -34,8 +36,8 @@ var (
 	)
 )
 
-// NewPackageResource returns the linux_package resource.
-func NewPackageResource() resource.Resource {
+// newPackageResource returns the linux_package resource.
+func newPackageResource() *packageResource {
 	return &packageResource{}
 }
 
@@ -64,23 +66,27 @@ func (r *packageResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Installs a package with the package manager of the host: apt, dnf, yum, zypper, apk or pacman. " +
-			"Destroying the resource removes the package only if this resource installed it: a package that was already installed is left in place.",
+		MarkdownDescription: "Installs a package with the package manager of the host: " +
+			"apt, dnf, yum, zypper, apk or pacman. " +
+			"Destroying the resource removes the package only if this resource installed it: a package that " +
+			"was already installed is left in place.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
-				MarkdownDescription: "Name of the package.",
+				MarkdownDescription: descPackageName,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"name": schema.StringAttribute{
+			attrName: schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "Name of the package.",
+				MarkdownDescription: descPackageName,
 				Validators:          []validator.String{packageNameValidator},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"version": schema.StringAttribute{
 				Optional: true,
-				MarkdownDescription: "Version to install, exactly as the package manager shows it (see `installed_version`), such as `1.6-2.1+deb12u1` with apt. " +
+				MarkdownDescription: "Version to install, exactly as the package manager " +
+					"shows it (see `installed_version`), such as " +
+					"`1.6-2.1+deb12u1` with apt. " +
 					"Without it, any installed version is accepted. Not supported with pacman.",
 				Validators: []validator.String{packageVersionValidator},
 			},
@@ -136,6 +142,7 @@ func (r *packageResource) Create(
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot install package", err.Error())
+
 		return
 	}
 
@@ -161,11 +168,13 @@ func (r *packageResource) Read(
 	installed, err := r.client.Package(ctx, state.Name.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read package", err.Error())
+
 		return
 	}
 
@@ -194,6 +203,7 @@ func (r *packageResource) Update(
 		version != state.InstalledVersion.ValueString() {
 		if err := r.client.InstallPackage(ctx, plan.Name.ValueString(), version); err != nil {
 			resp.Diagnostics.AddError("Cannot install package", err.Error())
+
 			return
 		}
 	}
@@ -232,35 +242,133 @@ func (r *packageResource) ImportState(
 	resp *resource.ImportStateResponse,
 ) {
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attrName), req.ID)...)
 }
 
 // refresh stores the installed version, which must be the planned one.
 func (r *packageResource) refresh(
 	ctx context.Context,
-	m *packageModel,
+	model *packageModel,
 	addError func(string, string),
 ) bool {
-	installed, err := r.client.Package(ctx, m.Name.ValueString())
+	installed, err := r.client.Package(ctx, model.Name.ValueString())
 	if err != nil {
 		addError("Cannot read package", err.Error())
+
 		return false
 	}
 
-	if version := m.Version.ValueString(); version != "" && installed != version {
+	if version := model.Version.ValueString(); version != "" && installed != version {
 		addError(
 			"Unexpected version",
 			fmt.Sprintf(
 				"Version %s of %s is installed instead of %s.",
 				installed,
-				m.Name.ValueString(),
+				model.Name.ValueString(),
 				version,
 			),
 		)
+
 		return false
 	}
 
-	m.InstalledVersion = types.StringValue(installed)
+	model.InstalledVersion = types.StringValue(installed)
 
 	return true
+}
+
+var _ datasource.DataSourceWithConfigure = (*packageDataSource)(nil)
+
+// newPackageDataSource returns the linux_package data source.
+func newPackageDataSource() *packageDataSource {
+	return &packageDataSource{}
+}
+
+type packageDataSource struct {
+	dataSourceBase
+}
+
+type packageDataModel struct {
+	ID             types.String `tfsdk:"id"`
+	Name           types.String `tfsdk:"name"`
+	Installed      types.Bool   `tfsdk:"installed"`
+	Version        types.String `tfsdk:"version"`
+	PackageManager types.String `tfsdk:"package_manager"`
+}
+
+func (d *packageDataSource) Metadata(
+	_ context.Context,
+	req datasource.MetadataRequest,
+	resp *datasource.MetadataResponse,
+) {
+	resp.TypeName = req.ProviderTypeName + "_package"
+}
+
+func (d *packageDataSource) Schema(
+	_ context.Context,
+	_ datasource.SchemaRequest,
+	resp *datasource.SchemaResponse,
+) {
+	resp.Schema = dsschema.Schema{
+		MarkdownDescription: "Tells whether a package is installed, and which version.",
+		Attributes: map[string]dsschema.Attribute{
+			"id": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: descPackageName,
+			},
+			attrName: dsschema.StringAttribute{
+				Required:            true,
+				MarkdownDescription: descPackageName,
+				Validators:          []validator.String{packageNameValidator},
+			},
+			"installed": dsschema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether the package is installed.",
+			},
+			"version": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Installed version, null when the package is not installed.",
+			},
+			"package_manager": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Package manager of the host.",
+			},
+		},
+	}
+}
+
+func (d *packageDataSource) Read(
+	ctx context.Context,
+	req datasource.ReadRequest,
+	resp *datasource.ReadResponse,
+) {
+	var model packageDataModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	pkgMgr, err := d.client.PackageManager(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Cannot query package", err.Error())
+
+		return
+	}
+
+	version, err := d.client.Package(ctx, model.Name.ValueString())
+	if err != nil && !system.IsNotExist(err) {
+		resp.Diagnostics.AddError("Cannot query package", err.Error())
+
+		return
+	}
+
+	model.ID = model.Name
+	model.PackageManager = types.StringValue(pkgMgr)
+	model.Installed = types.BoolValue(err == nil)
+	model.Version = types.StringNull()
+	if err == nil {
+		model.Version = types.StringValue(version)
+	}
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }

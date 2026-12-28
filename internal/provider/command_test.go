@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
 
 func TestAccCommand(t *testing.T) {
@@ -134,6 +135,87 @@ resource "linux_command" "test" {
 						"output",
 						"b\n",
 					),
+				},
+			},
+		},
+	)
+}
+
+func TestAccCommandDataSource(t *testing.T) {
+	resource.Test(
+		t,
+		resource.TestCase{
+			ProtoV6ProviderFactories: testAccProviders,
+			Steps: []resource.TestStep{
+				{
+					Config: `
+data "linux_command" "ok" {
+  command     = "printf '%s' \"$NAME\"; echo warn >&2"
+  environment = { NAME = "it's me" }
+}
+
+data "linux_command" "failing" {
+  command       = "exit 3"
+  allow_failure = true
+}
+`,
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr(
+							"data.linux_command.ok",
+							"stdout",
+							"it's me",
+						),
+						resource.TestCheckResourceAttr("data.linux_command.ok", "stderr", "warn\n"),
+						resource.TestCheckResourceAttr("data.linux_command.ok", "exit_code", "0"),
+						resource.TestCheckResourceAttr(
+							"data.linux_command.failing",
+							"exit_code",
+							"3",
+						),
+					),
+				},
+			},
+		},
+	)
+}
+
+func TestAccCommandAction(t *testing.T) {
+	marker := testPath("action")
+	t.Cleanup(func() {
+		_, _ = testClient(t).Run(context.Background(), "rm -rf "+path.Dir(marker), nil)
+	})
+	resource.Test(
+		t,
+		resource.TestCase{
+			TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+				tfversion.SkipBelow(tfversion.Version1_14_0),
+			},
+			ProtoV6ProviderFactories: testAccProviders,
+			Steps: []resource.TestStep{
+				{
+					Config: fmt.Sprintf(
+						`
+action "linux_command" "touch" {
+  config {
+    command     = "mkdir -p \"$(dirname \"$MARKER\")\" && touch \"$MARKER\""
+    environment = { MARKER = %q }
+  }
+}
+
+resource "terraform_data" "trigger" {
+  input = "x"
+
+  lifecycle {
+    action_trigger {
+      events  = [after_create]
+      actions = [action.linux_command.touch]
+    }
+  }
+}
+`,
+						marker,
+					),
+					Check: checkRemoteExists(t, marker),
 				},
 			},
 		},

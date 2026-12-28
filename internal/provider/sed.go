@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -18,8 +20,8 @@ import (
 
 var _ resource.ResourceWithConfigure = (*sedResource)(nil)
 
-// NewSedResource returns the linux_sed resource.
-func NewSedResource() resource.Resource {
+// newSedResource returns the linux_sed resource.
+func newSedResource() *sedResource {
 	return &sedResource{}
 }
 
@@ -55,20 +57,22 @@ func (r *sedResource) Schema(
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
-				MarkdownDescription: "Path of the file.",
+				MarkdownDescription: descFilePath,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Absolute path of the file to edit.",
 				Validators:          []validator.String{pathValidator{}},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"expressions": schema.ListAttribute{
-				Required:            true,
-				ElementType:         types.StringType,
-				MarkdownDescription: "`sed` expressions, each passed with `-e`, such as `s/^#?PermitRootLogin .*/PermitRootLogin no/`.",
-				Validators:          []validator.List{listvalidator.SizeAtLeast(1)},
+				Required:    true,
+				ElementType: types.StringType,
+				MarkdownDescription: "`sed` expressions, each passed with `-e`, such as " +
+					"`s/^#?PermitRootLogin .*/PermitRootLogin " +
+					"no/`.",
+				Validators: []validator.List{listvalidator.SizeAtLeast(1)},
 			},
 			"extended": schema.BoolAttribute{
 				Optional:            true,
@@ -125,11 +129,13 @@ func (r *sedResource) Read(
 	)
 	if system.IsNotExist(err) || pending {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot check file", err.Error())
+
 		return
 	}
 
@@ -161,20 +167,22 @@ func (r *sedResource) Delete(context.Context, resource.DeleteRequest, *resource.
 
 func (r *sedResource) apply(
 	ctx context.Context,
-	m *sedModel,
+	model *sedModel,
 	addError func(string, string),
 	addWarning func(string, string),
 ) {
 	var expressions []string
-	if diags := m.Expressions.ElementsAs(ctx, &expressions, false); diags.HasError() {
+	if diags := model.Expressions.ElementsAs(ctx, &expressions, false); diags.HasError() {
 		addError("Invalid expressions", fmt.Sprint(diags))
+
 		return
 	}
 
-	file := m.Path.ValueString()
-	res, err := r.client.Sed(ctx, file, expressions, m.Extended.ValueBool())
+	file := model.Path.ValueString()
+	res, err := r.client.Sed(ctx, file, expressions, model.Extended.ValueBool())
 	if err != nil {
 		addError("Cannot edit file", err.Error())
+
 		return
 	}
 
@@ -182,9 +190,119 @@ func (r *sedResource) apply(
 		addWarning(
 			"Expressions are not idempotent",
 			fmt.Sprintf(
-				"Running the expressions again would change %s again, so Terraform will apply them on every run. Rewrite them so that they leave an edited file unchanged.",
+				"Running the expressions again would change %s again, so Terraform will apply them on every "+
+					"run. Rewrite them so that they leave an edited file unchanged.",
 				file,
 			),
 		)
 	}
+}
+
+var _ datasource.DataSourceWithConfigure = (*sedDataSource)(nil)
+
+// newSedDataSource returns the linux_sed data source.
+func newSedDataSource() *sedDataSource {
+	return &sedDataSource{}
+}
+
+type sedDataSource struct {
+	dataSourceBase
+}
+
+type sedDataModel struct {
+	ID          types.String `tfsdk:"id"`
+	Path        types.String `tfsdk:"path"`
+	Expressions types.List   `tfsdk:"expressions"`
+	Extended    types.Bool   `tfsdk:"extended"`
+	Pending     types.Bool   `tfsdk:"pending"`
+	Result      types.String `tfsdk:"result"`
+}
+
+func (d *sedDataSource) Metadata(
+	_ context.Context,
+	req datasource.MetadataRequest,
+	resp *datasource.MetadataResponse,
+) {
+	resp.TypeName = req.ProviderTypeName + "_sed"
+}
+
+func (d *sedDataSource) Schema(
+	_ context.Context,
+	_ datasource.SchemaRequest,
+	resp *datasource.SchemaResponse,
+) {
+	resp.Schema = dsschema.Schema{
+		MarkdownDescription: "Runs `sed` expressions on a file without changing it: tells " +
+			"whether they would change the file, " +
+			"and what it would become. " +
+			"To test whether a file contains a line, `regexall` on the content of the `linux_file` data " +
+			"source also works.",
+		Attributes: map[string]dsschema.Attribute{
+			"id": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: descFilePath,
+			},
+			attrPath: dsschema.StringAttribute{
+				Required:            true,
+				MarkdownDescription: descAbsoluteFilePath,
+				Validators:          []validator.String{pathValidator{}},
+			},
+			"expressions": dsschema.ListAttribute{
+				Required:            true,
+				ElementType:         types.StringType,
+				MarkdownDescription: "`sed` expressions, each passed with `-e`.",
+				Validators:          []validator.List{listvalidator.SizeAtLeast(1)},
+			},
+			"extended": dsschema.BoolAttribute{
+				Optional:            true,
+				MarkdownDescription: "Use extended regular expressions (`sed -E`). Defaults to `false`.",
+			},
+			"pending": dsschema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether applying the expressions would change the file.",
+			},
+			"result": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Content of the file after applying the expressions.",
+			},
+		},
+	}
+}
+
+func (d *sedDataSource) Read(
+	ctx context.Context,
+	req datasource.ReadRequest,
+	resp *datasource.ReadResponse,
+) {
+	var model sedDataModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	var expressions []string
+	resp.Diagnostics.Append(model.Expressions.ElementsAs(ctx, &expressions, false)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	filePath := model.Path.ValueString()
+	content, err := d.client.ReadFile(ctx, filePath)
+	if err != nil {
+		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
+		return
+	}
+
+	result, err := d.client.SedPreview(ctx, filePath, expressions, model.Extended.ValueBool())
+	if err != nil {
+		resp.Diagnostics.AddError("sed failed", err.Error())
+
+		return
+	}
+
+	model.ID = model.Path
+	model.Pending = types.BoolValue(string(result) != string(content))
+	model.Result = types.StringValue(string(result))
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }

@@ -2,7 +2,9 @@ package system
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -10,11 +12,35 @@ import (
 	"github.com/labbs/terraform-provider-linux/internal/transport"
 )
 
-var accountName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]*\$?$`)
+const (
+	maxAccountNameLen = 32
+	userLookupLines   = 3
+	passwdFieldCount  = 7
+	groupFieldCount   = 4
+)
 
-// ValidAccountName reports whether name can be a user or group name.
+var (
+	accountName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]*\$?$`)
+
+	errInvalidUserName     = errors.New("invalid user name")
+	errInvalidGroupName    = errors.New("invalid group name")
+	errUnexpectedUserOut   = errors.New("unexpected output")
+	errUnexpectedPasswdRow = errors.New("unexpected passwd entry")
+	errInvalidPasswordHash = errors.New("invalid hash")
+	errUnexpectedGroupRow  = errors.New("unexpected group entry")
+)
+
+// ValidAccountName reports whether name is a valid Linux user or group
+// name.
+//
+// Names must be at most 32 bytes, begin with a letter or underscore, and
+// contain only POSIX account characters.
+//
+// Example result for "deploy":
+//
+//	true
 func ValidAccountName(name string) bool {
-	return len(name) <= 32 && accountName.MatchString(name)
+	return len(name) <= maxAccountNameLen && accountName.MatchString(name)
 }
 
 // User describes a user account.
@@ -31,10 +57,18 @@ type User struct {
 	Groups []string
 }
 
-// User returns the account called name, or an error satisfying IsNotExist.
+// User returns account details for name, or an error satisfying IsNotExist.
+//
+// Primary and supplementary groups are queried via getent and id.
+//
+// Example User value:
+//
+//	User{Name: "deploy", UID: "1000", GID: "1000", Group: "deploy"}
 func (c *Client) User(ctx context.Context, name string) (*User, error) {
 	if !ValidAccountName(name) {
-		return nil, fmt.Errorf("invalid user name %q", name)
+		slog.WarnContext(ctx, "invalid user name", "name", name)
+
+		return nil, fmt.Errorf("%w %q", errInvalidUserName, name)
 	}
 
 	out, err := c.exec(
@@ -59,13 +93,17 @@ func (c *Client) User(ctx context.Context, name string) (*User, error) {
 
 func parseUser(out string) (*User, error) {
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(lines) != 3 {
-		return nil, fmt.Errorf("unexpected output %q", out)
+	if len(lines) != userLookupLines {
+		slog.Warn("unexpected user lookup line count", "lines", len(lines))
+
+		return nil, fmt.Errorf("%w %q", errUnexpectedUserOut, out)
 	}
 
 	fields := strings.Split(lines[0], ":")
-	if len(fields) != 7 {
-		return nil, fmt.Errorf("unexpected passwd entry %q", lines[0])
+	if len(fields) != passwdFieldCount {
+		slog.Warn("unexpected passwd field count", "fields", len(fields))
+
+		return nil, fmt.Errorf("%w %q", errUnexpectedPasswdRow, lines[0])
 	}
 
 	user := &User{
@@ -78,7 +116,7 @@ func parseUser(out string) (*User, error) {
 		Group:   strings.TrimSpace(lines[1]),
 		Groups:  []string{},
 	}
-	for _, group := range strings.Fields(lines[2]) {
+	for group := range strings.FieldsSeq(lines[2]) {
 		if group != user.Group && !slices.Contains(user.Groups, group) {
 			user.Groups = append(user.Groups, group)
 		}
@@ -124,17 +162,24 @@ func (o UserOptions) args() []string {
 	return args
 }
 
-// CreateUser creates a user account with useradd.
+// CreateUser creates a Linux user account with useradd.
+//
+// Optional UID, group, comment, home, shell, and supplementary groups are
+// passed from opts.
+//
+// Example UserOptions:
+//
+//	UserOptions{Shell: "/bin/bash", Groups: []string{"sudo"}}
 func (c *Client) CreateUser(
 	ctx context.Context,
 	name string,
-	o UserOptions,
+	opts UserOptions,
 	system bool,
 	createHome bool,
 ) error {
 	// A new user has no supplementary groups unless some are given.
-	o.SetGroups = len(o.Groups) > 0
-	args := append([]string{"useradd"}, o.args()...)
+	opts.SetGroups = len(opts.Groups) > 0
+	args := append([]string{"useradd"}, opts.args()...)
 	if system {
 		args = append(args, "-r")
 	}
@@ -150,9 +195,16 @@ func (c *Client) CreateUser(
 	return wrap(err, "create user", name)
 }
 
-// ModifyUser changes a user account with usermod.
-func (c *Client) ModifyUser(ctx context.Context, name string, o UserOptions) error {
-	args := o.args()
+// ModifyUser updates an existing Linux user account with usermod.
+//
+// When opts specifies no changes, ModifyUser returns nil without running
+// usermod.
+//
+// Example UserOptions:
+//
+//	UserOptions{Shell: "/bin/zsh"}
+func (c *Client) ModifyUser(ctx context.Context, name string, opts UserOptions) error {
+	args := opts.args()
 	if len(args) == 0 {
 		return nil
 	}
@@ -166,11 +218,18 @@ func (c *Client) ModifyUser(ctx context.Context, name string, o UserOptions) err
 	return wrap(err, "modify user", name)
 }
 
-// SetPasswordHash sets the password of a user from its crypt(3) hash. The
-// hash is sent on standard input, never on a command line.
+// SetPasswordHash sets user name's crypt(3) password hash via chpasswd.
+//
+// The hash is delivered on standard input rather than the command line.
+//
+// Example arguments:
+//
+//	"deploy", "$6$rounds=5000$salt$hash"
 func (c *Client) SetPasswordHash(ctx context.Context, name, hash string) error {
 	if strings.ContainsAny(hash, ":\n") {
-		return fmt.Errorf("set password of %s: invalid hash", name)
+		slog.WarnContext(ctx, "invalid password hash format", "user", name)
+
+		return fmt.Errorf("set password of %s: %w", name, errInvalidPasswordHash)
 	}
 
 	_, err := c.exec(ctx, "exec chpasswd -e", strings.NewReader(name+":"+hash+"\n"))
@@ -178,8 +237,13 @@ func (c *Client) SetPasswordHash(ctx context.Context, name, hash string) error {
 	return wrap(err, "set password of", name)
 }
 
-// DeleteUser deletes a user account, and its home directory when
-// removeHome is true.
+// DeleteUser removes Linux user name with userdel.
+//
+// When removeHome is true, userdel also deletes the user's home directory.
+//
+// Example arguments:
+//
+//	"deploy", true
 func (c *Client) DeleteUser(ctx context.Context, name string, removeHome bool) error {
 	args := []string{"userdel"}
 	if removeHome {
@@ -198,10 +262,18 @@ type Group struct {
 	Members []string
 }
 
-// Group returns the group called name, or an error satisfying IsNotExist.
+// Group returns group details for name, or an error satisfying IsNotExist.
+//
+// Membership is parsed from the host's getent group entry.
+//
+// Example Group value:
+//
+//	Group{Name: "deploy", GID: "1000", Members: []string{"alice"}}
 func (c *Client) Group(ctx context.Context, name string) (*Group, error) {
 	if !ValidAccountName(name) {
-		return nil, fmt.Errorf("invalid group name %q", name)
+		slog.WarnContext(ctx, "invalid group name", "name", name)
+
+		return nil, fmt.Errorf("%w %q", errInvalidGroupName, name)
 	}
 
 	out, err := c.exec(ctx, script("n="+q(name), `getent group "$n" || exit 44`), nil)
@@ -217,8 +289,10 @@ func (c *Client) Group(ctx context.Context, name string) (*Group, error) {
 func parseGroup(out string) (*Group, error) {
 	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	fields := strings.Split(line, ":")
-	if len(fields) != 4 {
-		return nil, fmt.Errorf("unexpected group entry %q", line)
+	if len(fields) != groupFieldCount {
+		slog.Warn("unexpected group field count", "fields", len(fields))
+
+		return nil, fmt.Errorf("%w %q", errUnexpectedGroupRow, line)
 	}
 
 	group := &Group{Name: fields[0], GID: fields[2], Members: []string{}}
@@ -229,7 +303,13 @@ func parseGroup(out string) (*Group, error) {
 	return group, nil
 }
 
-// CreateGroup creates a group with groupadd.
+// CreateGroup creates a Linux group with groupadd.
+//
+// Optional numeric GID and system-group flag are forwarded to groupadd.
+//
+// Example arguments:
+//
+//	"deploy", "1000", false
 func (c *Client) CreateGroup(ctx context.Context, name, gid string, system bool) error {
 	args := []string{"groupadd"}
 	if gid != "" {
@@ -245,14 +325,28 @@ func (c *Client) CreateGroup(ctx context.Context, name, gid string, system bool)
 	return wrap(err, "create group", name)
 }
 
-// SetGroupID changes the GID of a group.
+// SetGroupID changes the numeric GID of group name with groupmod.
+//
+// Any failure from groupmod is returned wrapped with the group name.
+//
+// Example arguments:
+//
+//	"deploy", "1050"
 func (c *Client) SetGroupID(ctx context.Context, name, gid string) error {
 	_, err := c.exec(ctx, "exec "+transport.Join("groupmod", "-g", gid, name), nil)
+
 	return wrap(err, "modify group", name)
 }
 
-// DeleteGroup deletes a group.
+// DeleteGroup deletes Linux group name with groupdel.
+//
+// Any failure from groupdel is returned wrapped with the group name.
+//
+// Example group name:
+//
+//	"deploy"
 func (c *Client) DeleteGroup(ctx context.Context, name string) error {
 	_, err := c.exec(ctx, "exec "+transport.Join("groupdel", name), nil)
+
 	return wrap(err, "delete group", name)
 }

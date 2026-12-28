@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -26,10 +27,12 @@ var (
 	_ resource.ResourceWithValidateConfig = (*mountResource)(nil)
 )
 
-// NewMountResource returns the linux_mount resource.
-func NewMountResource() resource.Resource {
+// newMountResource returns the linux_mount resource.
+func newMountResource() *mountResource {
 	return &mountResource{}
 }
+
+const maxFstabPass = 2
 
 type mountResource struct {
 	resourceBase
@@ -81,23 +84,29 @@ func (r *mountResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Mounts a file system, and records it in `/etc/fstab` so that it is mounted at boot, like Ansible's `mount` module. Also enables swap areas (`fstype = \"swap\"`).\n\n" +
-			"An existing fstab entry for the same mount point (or swap device) is replaced. When the file system was already mounted, or listed in fstab, before the resource was created, destroying the resource leaves it as it is; otherwise it is unmounted and removed from fstab. Mount points are created when needed and never removed.",
+		MarkdownDescription: "Mounts a file system, and records it in `/etc/fstab` so that it is mounted at boot, like " +
+			"Ansible's `mount` module. Also enables swap areas (`fstype = \"swap\"`).\n\n" +
+			"An existing fstab entry for the same mount point (or swap device) is replaced. When the file " +
+			"system was already mounted, or listed in fstab, before the resource was created, destroying the " +
+			"resource leaves it as it is; otherwise it is unmounted and removed from fstab. Mount points are " +
+			"created when needed and never removed.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Mount point, or device for swap areas.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "Mount point, such as `/data`. Required, except for swap areas.",
 				Validators:          []validator.String{pathValidator{}},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"device": schema.StringAttribute{
+			attrDevice: schema.StringAttribute{
 				Required: true,
-				MarkdownDescription: "What to mount: `UUID=<uuid>` (recommended, see `linux_filesystem.uuid`), `LABEL=<label>`, a device path, " +
+				MarkdownDescription: "What to mount: `UUID=<uuid>` (recommended, see " +
+					"`linux_filesystem.uuid`), `LABEL=<label>`, a " +
+					"device path, " +
 					"`server:/export` for NFS, `tmpfs`...",
 				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
@@ -107,11 +116,13 @@ func (r *mountResource) Schema(
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"options": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             stringdefault.StaticString("defaults"),
-				MarkdownDescription: "Mount options, comma-separated, such as `defaults,noatime,nofail`. Changing them remounts the file system. Defaults to `defaults`.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+				Optional: true,
+				Computed: true,
+				Default:  stringdefault.StaticString("defaults"),
+				MarkdownDescription: "Mount options, comma-separated, such as " +
+					"`defaults,noatime,nofail`. Changing them remounts the " +
+					"file system. Defaults to `defaults`.",
+				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
 			"dump": schema.Int64Attribute{
 				Optional:            true,
@@ -121,17 +132,21 @@ func (r *mountResource) Schema(
 				Validators:          []validator.Int64{int64validator.AtLeast(0)},
 			},
 			"pass": schema.Int64Attribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             int64default.StaticInt64(0),
-				MarkdownDescription: "Sixth fstab field: order of the file system checks at boot, `1` for the root file system, `2` for others, `0` for none. Defaults to `0`.",
-				Validators:          []validator.Int64{int64validator.Between(0, 2)},
+				Optional: true,
+				Computed: true,
+				Default:  int64default.StaticInt64(0),
+				MarkdownDescription: "Sixth fstab field: order of the file system checks " +
+					"at boot, `1` for the root file system, `2` " +
+					"for others, `0` for none. Defaults to `0`.",
+				Validators: []validator.Int64{int64validator.Between(0, maxFstabPass)},
 			},
 			"mounted": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(true),
-				MarkdownDescription: "Mount the file system now. With `false`, it is unmounted if mounted, and only recorded in fstab. Defaults to `true`.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(true),
+				MarkdownDescription: "Mount the file system now. With `false`, it is " +
+					"unmounted if mounted, and only recorded in " +
+					"fstab. Defaults to `true`.",
 			},
 			"persist": schema.BoolAttribute{
 				Optional:            true,
@@ -140,12 +155,13 @@ func (r *mountResource) Schema(
 				MarkdownDescription: "Record the mount in `fstab`, so that it is mounted at boot. Defaults to `true`.",
 			},
 			"fstab": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             stringdefault.StaticString(system.DefaultFstab),
-				MarkdownDescription: "File system table to edit. systemd is reloaded after `/etc/fstab` changes. Defaults to `/etc/fstab`.",
-				Validators:          []validator.String{pathValidator{}},
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				Optional: true,
+				Computed: true,
+				Default:  stringdefault.StaticString(system.DefaultFstab),
+				MarkdownDescription: "File system table to edit. systemd is reloaded after `/etc/fstab` changes. Defaults to " +
+					"`/etc/fstab`.",
+				Validators:    []validator.String{pathValidator{}},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 		},
 	}
@@ -156,38 +172,27 @@ func (r *mountResource) ValidateConfig(
 	req resource.ValidateConfigRequest,
 	resp *resource.ValidateConfigResponse,
 ) {
-	var m mountModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
-	if resp.Diagnostics.HasError() || m.FSType.IsUnknown() {
+	var model mountModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() || model.FSType.IsUnknown() {
 		return
 	}
 
-	swap := m.FSType.ValueString() == "swap"
+	swap := model.FSType.ValueString() == "swap"
 	switch {
-	case swap && !m.Path.IsNull():
+	case swap && !model.Path.IsNull():
 		resp.Diagnostics.AddAttributeError(
-			path.Root("path"),
+			path.Root(attrPath),
 			"Unexpected mount point",
 			"Swap areas have no mount point: remove path.",
 		)
-	case !swap && m.Path.IsNull():
+	case !swap && model.Path.IsNull():
 		resp.Diagnostics.AddAttributeError(
-			path.Root("path"),
+			path.Root(attrPath),
 			"Missing mount point",
 			"path is required, except for swap areas.",
 		)
 	}
-}
-
-// isMounted reports whether e is mounted, or enabled for a swap area.
-func (r *mountResource) isMounted(ctx context.Context, e system.FstabEntry) (bool, error) {
-	if e.IsSwap() {
-		return r.client.SwapActive(ctx, e.Device)
-	}
-
-	m, err := r.client.Mounted(ctx, e.Path)
-
-	return m != nil, err
 }
 
 func (r *mountResource) Create(
@@ -201,7 +206,7 @@ func (r *mountResource) Create(
 		return
 	}
 
-	e := plan.entry()
+	entry := plan.entry()
 	fstab := plan.Fstab.ValueString()
 	created := true
 
@@ -209,22 +214,25 @@ func (r *mountResource) Create(
 		content, err := r.client.Fstab(ctx, fstab)
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot read fstab", err.Error())
+
 			return
 		}
 
-		if _, found := system.FindFstabEntry(content, e); found {
+		if _, found := system.FindFstabEntry(content, entry); found {
 			created = false
 		}
 
-		if _, err := r.client.EditFstab(ctx, fstab, e, false); err != nil {
+		if _, err := r.client.EditFstab(ctx, fstab, entry, false); err != nil {
 			resp.Diagnostics.AddError("Cannot edit fstab", err.Error())
+
 			return
 		}
 	}
 
-	mounted, err := r.isMounted(ctx, e)
+	mounted, err := r.isMounted(ctx, entry)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read mounts", err.Error())
+
 		return
 	}
 
@@ -234,13 +242,14 @@ func (r *mountResource) Create(
 
 	switch want := plan.Mounted.ValueBool(); {
 	case want && !mounted:
-		err = r.client.Mount(ctx, e)
+		err = r.client.Mount(ctx, entry)
 	case !want && mounted:
-		err = r.client.Unmount(ctx, e)
+		err = r.client.Unmount(ctx, entry)
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot mount", err.Error())
+
 		return
 	}
 
@@ -263,15 +272,16 @@ func (r *mountResource) Read(
 		return
 	}
 
-	e := state.entry()
+	entry := state.entry()
 	if state.Persist.ValueBool() {
 		content, err := r.client.Fstab(ctx, state.Fstab.ValueString())
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot read fstab", err.Error())
+
 			return
 		}
 
-		if found, ok := system.FindFstabEntry(content, e); ok {
+		if found, ok := system.FindFstabEntry(content, entry); ok {
 			state.Device = types.StringValue(found.Device)
 			state.FSType = types.StringValue(found.FSType)
 			state.Options = types.StringValue(found.Options)
@@ -282,9 +292,10 @@ func (r *mountResource) Read(
 		}
 	}
 
-	mounted, err := r.isMounted(ctx, e)
+	mounted, err := r.isMounted(ctx, entry)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read mounts", err.Error())
+
 		return
 	}
 
@@ -305,21 +316,23 @@ func (r *mountResource) Update(
 		return
 	}
 
-	old, e := state.entry(), plan.entry()
+	old, entry := state.entry(), plan.entry()
 	fstab := plan.Fstab.ValueString()
 
 	// A swap area changing device, or a mount becoming a swap area, is
 	// another fstab entry: remove the old one.
-	if state.Persist.ValueBool() && (!plan.Persist.ValueBool() || !old.Same(e)) {
+	if state.Persist.ValueBool() && (!plan.Persist.ValueBool() || !old.Same(entry)) {
 		if _, err := r.client.EditFstab(ctx, fstab, old, true); err != nil {
 			resp.Diagnostics.AddError("Cannot edit fstab", err.Error())
+
 			return
 		}
 	}
 
 	if plan.Persist.ValueBool() {
-		if _, err := r.client.EditFstab(ctx, fstab, e, false); err != nil {
+		if _, err := r.client.EditFstab(ctx, fstab, entry, false); err != nil {
 			resp.Diagnostics.AddError("Cannot edit fstab", err.Error())
+
 			return
 		}
 	}
@@ -327,14 +340,16 @@ func (r *mountResource) Update(
 	mounted, err := r.isMounted(ctx, old)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read mounts", err.Error())
+
 		return
 	}
 
 	want := plan.Mounted.ValueBool()
-	moved := old.Device != e.Device || old.FSType != e.FSType
+	moved := old.Device != entry.Device || old.FSType != entry.FSType
 	if mounted && (!want || moved) {
 		if err := r.client.Unmount(ctx, old); err != nil {
 			resp.Diagnostics.AddError("Cannot unmount", err.Error())
+
 			return
 		}
 
@@ -343,13 +358,14 @@ func (r *mountResource) Update(
 
 	switch {
 	case want && !mounted:
-		err = r.client.Mount(ctx, e)
-	case want && !e.IsSwap() && old.Options != e.Options:
-		err = r.client.Remount(ctx, e.Path, e.Options)
+		err = r.client.Mount(ctx, entry)
+	case want && !entry.IsSwap() && old.Options != entry.Options:
+		err = r.client.Remount(ctx, entry.Path, entry.Options)
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot mount", err.Error())
+
 		return
 	}
 
@@ -369,28 +385,55 @@ func (r *mountResource) Delete(
 		return
 	}
 
-	e := state.entry()
-	r.unmount(ctx, e, &resp.Diagnostics)
+	entry := state.entry()
+	r.unmount(ctx, entry, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	if state.Persist.ValueBool() {
-		if _, err := r.client.EditFstab(ctx, state.Fstab.ValueString(), e, true); err != nil {
+		if _, err := r.client.EditFstab(ctx, state.Fstab.ValueString(), entry, true); err != nil {
 			resp.Diagnostics.AddError("Cannot edit fstab", err.Error())
 		}
 	}
 }
 
-func (r *mountResource) unmount(ctx context.Context, e system.FstabEntry, diags *diag.Diagnostics) {
-	mounted, err := r.isMounted(ctx, e)
+func (r *mountResource) isMounted(ctx context.Context, entry system.FstabEntry) (bool, error) {
+	if entry.IsSwap() {
+		active, err := r.client.SwapActive(ctx, entry.Device)
+		if err != nil {
+			slog.WarnContext(ctx, "failed to check swap state", "device", entry.Device, "err", err)
+
+			return false, fmt.Errorf("checking swap %s: %w", entry.Device, err)
+		}
+
+		return active, nil
+	}
+
+	mount, err := r.client.Mounted(ctx, entry.Path)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to check mount state", "path", entry.Path, "err", err)
+
+		return false, fmt.Errorf("checking mount %s: %w", entry.Path, err)
+	}
+
+	return mount != nil, nil
+}
+
+func (r *mountResource) unmount(
+	ctx context.Context,
+	entry system.FstabEntry,
+	diags *diag.Diagnostics,
+) {
+	mounted, err := r.isMounted(ctx, entry)
 	if err != nil {
 		diags.AddError("Cannot read mounts", err.Error())
+
 		return
 	}
 
 	if mounted {
-		if err := r.client.Unmount(ctx, e); err != nil {
+		if err := r.client.Unmount(ctx, entry); err != nil {
 			diags.AddError(
 				"Cannot unmount",
 				fmt.Sprintf("%s. Stop the processes using it, or set mounted = false first.", err),

@@ -266,7 +266,7 @@ func (p *fakeFileProvider) Configure(
 }
 
 func (*fakeFileProvider) Resources(context.Context) []func() fwresource.Resource {
-	return []func() fwresource.Resource{NewFileResource}
+	return []func() fwresource.Resource{func() fwresource.Resource { return newFileResource() }}
 }
 
 func (*fakeFileProvider) DataSources(context.Context) []func() datasource.DataSource {
@@ -727,4 +727,53 @@ func TestFileWriteOnlyConfigValidation(t *testing.T) {
 			},
 		)
 	}
+}
+
+func TestAccFileDataSource(t *testing.T) {
+	p := testPath("data.txt")
+	cleanupRemoteDir(t, p)
+	resource.Test(
+		t,
+		resource.TestCase{
+			PreCheck:                 func() { testAccPreCheckLinux(t) },
+			ProtoV6ProviderFactories: testAccProviders,
+			Steps: []resource.TestStep{
+				{
+					Config: fmt.Sprintf(
+						`
+resource "linux_file" "source" {
+  path    = %q
+  content = "some data"
+  mode    = "0600"
+}
+
+data "linux_file" "test" {
+  path = linux_file.source.path
+}
+`,
+						p,
+					),
+					Check: resource.ComposeAggregateTestCheckFunc(
+						resource.TestCheckResourceAttr(
+							"data.linux_file.test",
+							"content",
+							"some data",
+						),
+						resource.TestCheckResourceAttr(
+							"data.linux_file.test",
+							"content_base64",
+							"c29tZSBkYXRh",
+						),
+						resource.TestCheckResourceAttr("data.linux_file.test", "mode", "0600"),
+						resource.TestCheckResourceAttrPair(
+							"data.linux_file.test",
+							"sha256",
+							"linux_file.source",
+							"sha256",
+						),
+					),
+				},
+			},
+		},
+	)
 }

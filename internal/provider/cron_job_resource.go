@@ -24,8 +24,8 @@ var singleLine = stringvalidator.RegexMatches(
 	"must be a single, non-empty line",
 )
 
-// NewCronJobResource returns the linux_cron_job resource.
-func NewCronJobResource() resource.Resource {
+// newCronJobResource returns the linux_cron_job resource.
+func newCronJobResource() *cronJobResource {
 	return &cronJobResource{}
 }
 
@@ -67,7 +67,8 @@ func (r *cronJobResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manages a job in the crontab of a user, like Ansible's `cron`. The job is tagged with a `# Terraform: <name>` comment, " +
+		MarkdownDescription: "Manages a job in the crontab of a user, like Ansible's `cron`. The job is tagged with a `# " +
+			"Terraform: <name>` comment, " +
 			"and the other entries of the crontab are left untouched. Requires `crontab` on the host.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -75,24 +76,26 @@ func (r *cronJobResource) Schema(
 				MarkdownDescription: "User and name of the job.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"name": schema.StringAttribute{
+			attrName: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Name identifying the job in the crontab.",
 				Validators:          []validator.String{singleLine},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"user": schema.StringAttribute{
+			attrUser: schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "User whose crontab holds the job. Defaults to the user running the commands.",
 				Validators:          []validator.String{accountNameValidator},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"schedule": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "When the job runs: five fields, such as `*/15 * * * *`, or a nickname such as `@daily` or `@reboot`.",
-				Validators:          []validator.String{scheduleValidator{}},
+				Required: true,
+				MarkdownDescription: "When the job runs: five fields, such as `*/15 * * * " +
+					"*`, or a nickname such as `@daily` or " +
+					"`@reboot`.",
+				Validators: []validator.String{scheduleValidator{}},
 			},
-			"command": schema.StringAttribute{
+			attrCommand: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Command to run. In a crontab, `%` means a new line unless escaped as `\\%`.",
 				Validators:          []validator.String{singleLine},
@@ -136,12 +139,14 @@ func (r *cronJobResource) Read(
 	crontab, err := r.client.Crontab(ctx, state.User.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read crontab", err.Error())
+
 		return
 	}
 
 	job, ok := textedit.FindCronJob(crontab, state.Name.ValueString())
 	if !ok {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
@@ -194,19 +199,20 @@ func (r *cronJobResource) Delete(
 
 func (r *cronJobResource) set(
 	ctx context.Context,
-	m *cronJobModel,
+	model *cronJobModel,
 	addError func(string, string),
 ) bool {
-	job := m.job()
+	job := model.job()
 	_, err := r.client.EditCrontab(
 		ctx,
-		m.User.ValueString(),
+		model.User.ValueString(),
 		func(crontab string) (string, error) {
 			return textedit.SetCronJob(crontab, job), nil
 		},
 	)
 	if err != nil {
 		addError("Cannot write cron job", err.Error())
+
 		return false
 	}
 

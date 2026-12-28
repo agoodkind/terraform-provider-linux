@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -33,6 +34,18 @@ const (
 	modeSSH   = "ssh"
 
 	defaultSSHUser = "root"
+	maxTCPPort     = 65535
+)
+
+var (
+	errUnknownProviderConfig = errors.New(
+		"the provider configuration depends on values that are not known yet, " +
+			"such as attributes of resources that have not been created",
+	)
+	errReadingBastion = errors.New("reading bastion")
+	errHostRequired   = errors.New("host is required")
+	errInvalidBoolean = errors.New("invalid boolean")
+	errInvalidNumber  = errors.New("invalid number")
 )
 
 var (
@@ -45,7 +58,14 @@ type linuxProvider struct {
 	version string
 }
 
-// New returns a constructor for the provider.
+// New returns a factory function that instantiates the linux provider.
+//
+// The version string is reported in provider metadata during Terraform
+// plugin negotiation.
+//
+// Example version string:
+//
+//	"1.0.0"
 func New(version string) func() provider.Provider {
 	return func() provider.Provider {
 		return &linuxProvider{version: version}
@@ -75,6 +95,7 @@ type endpointModel struct {
 
 type sshModel struct {
 	endpointModel
+
 	KnownHostsFile types.String `tfsdk:"known_hosts_file"`
 	Timeout        types.String `tfsdk:"timeout"`
 	MaxSessions    types.Int64  `tfsdk:"max_sessions"`
@@ -100,18 +121,21 @@ func (p *linuxProvider) Schema(
 ) {
 	sshAttributes := endpointAttributes("LINUX_SSH_")
 	sshAttributes["known_hosts_file"] = schema.StringAttribute{
-		Optional:            true,
-		MarkdownDescription: "known_hosts file used to verify host keys, for the host and the bastion. Defaults to `~/.ssh/known_hosts`. Environment variable: `LINUX_SSH_KNOWN_HOSTS_FILE`.",
+		Optional: true,
+		MarkdownDescription: "known_hosts file used to verify host keys, for the host and the bastion. " +
+			"Defaults to `~/.ssh/known_hosts`. Environment variable: `LINUX_SSH_KNOWN_HOSTS_FILE`.",
 	}
 	sshAttributes["timeout"] = schema.StringAttribute{
-		Optional:            true,
-		MarkdownDescription: "Maximum time to establish the connection, as a Go duration such as `30s` or `1m`. Defaults to `30s`.",
-		Validators:          []validator.String{durationValidator{}},
+		Optional: true,
+		MarkdownDescription: "Maximum time to establish the connection, " +
+			"as a Go duration such as `30s` or `1m`. Defaults to `30s`.",
+		Validators: []validator.String{durationValidator{}},
 	}
 	sshAttributes["connect_max_attempts"] = schema.Int64Attribute{
 		Optional: true,
 		MarkdownDescription: fmt.Sprintf(
-			"How many times to try to connect before giving up, to wait for a host that has just been started. Each attempt lasts at most `timeout`. Set it to `1` not to wait. Defaults to `%d`.",
+			"How many times to try to connect before giving up, to wait for a host that has just been started. "+
+				"Each attempt lasts at most `timeout`. Set it to `1` not to wait. Defaults to `%d`.",
 			transport.DefaultConnectMaxAttempts,
 		),
 		Validators: []validator.Int64{int64validator.AtLeast(1)},
@@ -127,7 +151,8 @@ func (p *linuxProvider) Schema(
 	sshAttributes["max_sessions"] = schema.Int64Attribute{
 		Optional: true,
 		MarkdownDescription: fmt.Sprintf(
-			"Maximum number of commands run at the same time over the connection. Keep it below the `MaxSessions` setting of the SSH server (10 by default). Defaults to `%d`.",
+			"Maximum number of commands run at the same time over the connection. "+
+				"Keep it below the `MaxSessions` setting of the SSH server (10 by default). Defaults to `%d`.",
 			transport.DefaultMaxSessions,
 		),
 		Validators: []validator.Int64{int64validator.AtLeast(1)},
@@ -139,21 +164,26 @@ func (p *linuxProvider) Schema(
 	}
 
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manages files, packages, users, services and other settings of a Linux host, either the machine running Terraform (`mode = \"local\"`) or a remote host over SSH (`mode = \"ssh\"`).",
+		MarkdownDescription: "Manages files, packages, users, services and other settings of a Linux host, " +
+			"either the machine running Terraform (`mode = \"local\"`) or a remote host over SSH (`mode = \"ssh\"`).",
 		Attributes: map[string]schema.Attribute{
-			"mode": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "Where commands run: `local` (the machine running Terraform) or `ssh`. Defaults to `ssh` when `ssh` is set, `local` otherwise. Environment variable: `LINUX_MODE`.",
-				Validators:          []validator.String{stringvalidator.OneOf(modeLocal, modeSSH)},
+			attrMode: schema.StringAttribute{
+				Optional: true,
+				MarkdownDescription: "Where commands run: `local` (the machine running Terraform) or `ssh`. " +
+					"Defaults to `ssh` when `ssh` is set, `local` otherwise. Environment variable: `LINUX_MODE`.",
+				Validators: []validator.String{stringvalidator.OneOf(modeLocal, modeSSH)},
 			},
 			"sudo": schema.BoolAttribute{
-				Optional:            true,
-				MarkdownDescription: "Run every command as root through `sudo`. Environment variable: `LINUX_SUDO`.",
+				Optional: true,
+				MarkdownDescription: "Run every command as root through `sudo`. " +
+					"Environment variable: `LINUX_SUDO`.",
 			},
 			"sudo_password": schema.StringAttribute{
-				Optional:            true,
-				Sensitive:           true,
-				MarkdownDescription: "Password `sudo` asks for. Leave unset when `sudo` does not ask for one (`NOPASSWD`). It is sent on the standard input of `sudo`, never on a command line. Environment variable: `LINUX_SUDO_PASSWORD`.",
+				Optional:  true,
+				Sensitive: true,
+				MarkdownDescription: "Password `sudo` asks for. Leave unset when `sudo` does not ask for one " +
+					"(`NOPASSWD`). It is sent on the standard input of `sudo`, never on a command line. " +
+					"Environment variable: `LINUX_SUDO_PASSWORD`.",
 			},
 			"ssh": schema.SingleNestedAttribute{
 				Optional:            true,
@@ -184,9 +214,9 @@ func endpointAttributes(envPrefix string) map[string]schema.Attribute {
 		"port": schema.Int64Attribute{
 			Optional:            true,
 			MarkdownDescription: "SSH port. Defaults to `22`." + env("PORT"),
-			Validators:          []validator.Int64{int64validator.Between(1, 65535)},
+			Validators:          []validator.Int64{int64validator.Between(1, maxTCPPort)},
 		},
-		"user": schema.StringAttribute{
+		attrUser: schema.StringAttribute{
 			Optional:            true,
 			MarkdownDescription: "User to log in as. Defaults to `root`." + env("USER"),
 		},
@@ -209,9 +239,8 @@ func endpointAttributes(envPrefix string) map[string]schema.Attribute {
 		},
 		"private_key_path": schema.StringAttribute{
 			Optional: true,
-			MarkdownDescription: "Path to the private key, on the machine running Terraform. `~` expands to the home directory." + env(
-				"PRIVATE_KEY_PATH",
-			),
+			MarkdownDescription: "Path to the private key, on the machine running Terraform. " +
+				"`~` expands to the home directory." + env("PRIVATE_KEY_PATH"),
 		},
 		"private_key_passphrase": schema.StringAttribute{
 			Optional:  true,
@@ -221,12 +250,14 @@ func endpointAttributes(envPrefix string) map[string]schema.Attribute {
 			),
 		},
 		"agent": schema.BoolAttribute{
-			Optional:            true,
-			MarkdownDescription: "Authenticate with the keys of the SSH agent listening on `SSH_AUTH_SOCK`. Defaults to `true`.",
+			Optional: true,
+			MarkdownDescription: "Authenticate with the keys of the SSH agent listening on " +
+				"`SSH_AUTH_SOCK`. Defaults to `true`.",
 		},
 		"host_key": schema.StringAttribute{
 			Optional: true,
-			MarkdownDescription: "Expected public key of the host, in `authorized_keys` format (`ssh-ed25519 AAAA...`). Takes precedence over `known_hosts_file`." + env(
+			MarkdownDescription: "Expected public key of the host, in `authorized_keys` format " +
+				"(`ssh-ed25519 AAAA...`). Takes precedence over `known_hosts_file`." + env(
 				"HOST_KEY",
 			),
 			Validators: []validator.String{
@@ -237,9 +268,8 @@ func endpointAttributes(envPrefix string) map[string]schema.Attribute {
 		},
 		"insecure_ignore_host_key": schema.BoolAttribute{
 			Optional: true,
-			MarkdownDescription: "Accept any host key. This makes the connection vulnerable to interception: use it only for tests." + env(
-				"INSECURE_IGNORE_HOST_KEY",
-			),
+			MarkdownDescription: "Accept any host key. This makes the connection vulnerable to " +
+				"interception: use it only for tests." + env("INSECURE_IGNORE_HOST_KEY"),
 		},
 	}
 }
@@ -286,21 +316,16 @@ func (p *linuxProvider) Configure(
 			return
 		}
 
-		runner, diags := newRunner(ctx, cfg)
+		var diags diag.Diagnostics
+		client, diags = newClient(ctx, cfg)
 		resp.Diagnostics.Append(diags...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
-
-		client = system.New(runner)
 	} else {
 		// Resources being created do not need the provider during plan:
 		// fail only if something tries to use it.
-		client = system.New(transport.Unavailable{
-			Err: errors.New(
-				"the provider configuration depends on values that are not known yet, such as attributes of resources that have not been created",
-			),
-		})
+		client = system.New(transport.Unavailable{Err: errUnknownProviderConfig})
 	}
 
 	resp.ResourceData = client
@@ -308,7 +333,7 @@ func (p *linuxProvider) Configure(
 	resp.ActionData = client
 }
 
-func newRunner(ctx context.Context, cfg providerModel) (transport.Runner, diag.Diagnostics) {
+func newClient(ctx context.Context, cfg providerModel) (*system.Client, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	mode := stringValue(cfg.Mode, "LINUX_MODE", "")
 	if mode == "" {
@@ -344,13 +369,14 @@ func newRunner(ctx context.Context, cfg providerModel) (transport.Runner, diag.D
 		sshCfg, maxSessions, err := model.config(ctx)
 		if err != nil {
 			diags.AddAttributeError(path.Root("ssh"), "Invalid SSH configuration", err.Error())
+
 			return nil, diags
 		}
 
 		runner = transport.NewSSH(sshCfg, maxSessions)
 	default:
 		diags.AddAttributeError(
-			path.Root("mode"),
+			path.Root(attrMode),
 			"Invalid mode",
 			fmt.Sprintf(`mode must be "local" or "ssh", got %q.`, mode),
 		)
@@ -361,6 +387,7 @@ func newRunner(ctx context.Context, cfg providerModel) (transport.Runner, diag.D
 	sudo, err := boolValue(cfg.Sudo, "LINUX_SUDO", false)
 	if err != nil {
 		diags.AddAttributeError(path.Root("sudo"), "Invalid sudo setting", err.Error())
+
 		return nil, diags
 	}
 
@@ -375,11 +402,12 @@ func newRunner(ctx context.Context, cfg providerModel) (transport.Runner, diag.D
 				"Invalid sudo password",
 				err.Error(),
 			)
+
 			return nil, diags
 		}
 	}
 
-	return runner, diags
+	return system.New(runner), diags
 }
 
 // config converts the ssh attribute, falling back to LINUX_SSH_*
@@ -414,11 +442,15 @@ func (m *sshModel) config(ctx context.Context) (transport.SSHConfig, int, error)
 	if !m.Bastion.IsNull() {
 		var bastion endpointModel
 		if diags := m.Bastion.As(ctx, &bastion, basetypes.ObjectAsOptions{}); diags.HasError() {
-			return cfg, 0, fmt.Errorf("reading bastion: %v", diags)
+			slog.WarnContext(ctx, "failed to read bastion config", "diags", diags)
+
+			return cfg, 0, fmt.Errorf("%w: %v", errReadingBastion, diags)
 		}
 
 		bastionCfg, err := bastion.endpoint("")
 		if err != nil {
+			slog.WarnContext(ctx, "invalid bastion config", "err", err)
+
 			return cfg, 0, fmt.Errorf("bastion: %w", err)
 		}
 
@@ -455,21 +487,28 @@ func (m *endpointModel) endpoint(envPrefix string) (transport.SSHConfig, error) 
 	}
 	if cfg.Host == "" {
 		if envPrefix != "" {
+			slog.Warn("missing SSH host", "env_prefix", envPrefix)
+
 			return cfg, fmt.Errorf(
-				"host is required: set it or the %sHOST environment variable",
+				"%w: set it or the %sHOST environment variable",
+				errHostRequired,
 				envPrefix,
 			)
 		}
 
-		return cfg, errors.New("host is required")
+		return cfg, errHostRequired
 	}
 
 	var err error
 	if cfg.Port, err = intValue(m.Port, env("PORT"), transport.DefaultSSHPort); err != nil {
+		slog.Warn("invalid SSH port", "err", err)
+
 		return cfg, fmt.Errorf("port: %w", err)
 	}
 
 	if cfg.Agent, err = boolValue(m.Agent, "", true); err != nil {
+		slog.Warn("invalid SSH agent setting", "err", err)
+
 		return cfg, fmt.Errorf("agent: %w", err)
 	}
 
@@ -478,6 +517,8 @@ func (m *endpointModel) endpoint(envPrefix string) (transport.SSHConfig, error) 
 		env("INSECURE_IGNORE_HOST_KEY"),
 		false,
 	); err != nil {
+		slog.Warn("invalid insecure_ignore_host_key setting", "err", err)
+
 		return cfg, fmt.Errorf("insecure_ignore_host_key: %w", err)
 	}
 
@@ -485,6 +526,8 @@ func (m *endpointModel) endpoint(envPrefix string) (transport.SSHConfig, error) 
 		cfg.PrivateKey == "" {
 		key, err := os.ReadFile(expandHome(keyPath))
 		if err != nil {
+			slog.Warn("failed to read SSH private key", "path", keyPath, "err", err)
+
 			return cfg, fmt.Errorf("reading private key: %w", err)
 		}
 
@@ -496,49 +539,49 @@ func (m *endpointModel) endpoint(envPrefix string) (transport.SSHConfig, error) 
 
 func (p *linuxProvider) Resources(context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
-		NewArchiveExtractResource,
-		NewCommandResource,
-		NewCronJobResource,
-		NewDirectoryResource,
-		NewDownloadResource,
-		NewFileBlockResource,
-		NewFileLineResource,
-		NewFileResource,
-		NewFilesystemResource,
-		NewGroupResource,
-		NewHostnameResource,
-		NewMountResource,
-		NewPackageResource,
-		NewPartitionResource,
-		NewPatchResource,
-		NewSedResource,
-		NewSSHAuthorizedKeyResource,
-		NewSymlinkResource,
-		NewSysctlResource,
-		NewSystemdUnitResource,
-		NewUserResource,
+		func() resource.Resource { return newArchiveExtractResource() },
+		func() resource.Resource { return newCommandResource() },
+		func() resource.Resource { return newCronJobResource() },
+		func() resource.Resource { return newDirectoryResource() },
+		func() resource.Resource { return newDownloadResource() },
+		func() resource.Resource { return newFileBlockResource() },
+		func() resource.Resource { return newFileLineResource() },
+		func() resource.Resource { return newFileResource() },
+		func() resource.Resource { return newFilesystemResource() },
+		func() resource.Resource { return newGroupResource() },
+		func() resource.Resource { return newHostnameResource() },
+		func() resource.Resource { return newMountResource() },
+		func() resource.Resource { return newPackageResource() },
+		func() resource.Resource { return newPartitionResource() },
+		func() resource.Resource { return newPatchResource() },
+		func() resource.Resource { return newSedResource() },
+		func() resource.Resource { return newSSHAuthorizedKeyResource() },
+		func() resource.Resource { return newSymlinkResource() },
+		func() resource.Resource { return newSysctlResource() },
+		func() resource.Resource { return newSystemdUnitResource() },
+		func() resource.Resource { return newUserResource() },
 	}
 }
 
 func (p *linuxProvider) DataSources(context.Context) []func() datasource.DataSource {
 	return []func() datasource.DataSource{
-		NewBlockDevicesDataSource,
-		NewCommandDataSource,
-		NewFileDataSource,
-		NewGroupDataSource,
-		NewHostDataSource,
-		NewPackageDataSource,
-		NewSedDataSource,
-		NewStatDataSource,
-		NewSystemdUnitDataSource,
-		NewUserDataSource,
+		func() datasource.DataSource { return newBlockDevicesDataSource() },
+		func() datasource.DataSource { return newCommandDataSource() },
+		func() datasource.DataSource { return newFileDataSource() },
+		func() datasource.DataSource { return newGroupDataSource() },
+		func() datasource.DataSource { return newHostDataSource() },
+		func() datasource.DataSource { return newPackageDataSource() },
+		func() datasource.DataSource { return newSedDataSource() },
+		func() datasource.DataSource { return newStatDataSource() },
+		func() datasource.DataSource { return newSystemdUnitDataSource() },
+		func() datasource.DataSource { return newUserDataSource() },
 	}
 }
 
 func (p *linuxProvider) Actions(context.Context) []func() action.Action {
 	return []func() action.Action{
-		NewCommandAction,
-		NewSystemctlAction,
+		func() action.Action { return newCommandAction() },
+		func() action.Action { return newSystemctlAction() },
 	}
 }
 
@@ -563,13 +606,15 @@ func boolValue(v types.Bool, env string, def bool) (bool, error) {
 		return v.ValueBool(), nil
 	}
 
-	if s := os.Getenv(env); env != "" && s != "" {
-		b, err := strconv.ParseBool(s)
+	if raw := os.Getenv(env); env != "" && raw != "" {
+		parsed, err := strconv.ParseBool(raw)
 		if err != nil {
-			return false, fmt.Errorf("invalid boolean %q in %s", s, env)
+			slog.Warn("invalid boolean env var", "env", env, "value", raw)
+
+			return false, fmt.Errorf("%w %q in %s", errInvalidBoolean, raw, env)
 		}
 
-		return b, nil
+		return parsed, nil
 	}
 
 	return def, nil
@@ -580,28 +625,30 @@ func intValue(v types.Int64, env string, def int) (int, error) {
 		return int(v.ValueInt64()), nil
 	}
 
-	if s := os.Getenv(env); env != "" && s != "" {
-		n, err := strconv.Atoi(s)
+	if raw := os.Getenv(env); env != "" && raw != "" {
+		parsed, err := strconv.Atoi(raw)
 		if err != nil {
-			return 0, fmt.Errorf("invalid number %q in %s", s, env)
+			slog.Warn("invalid integer env var", "env", env, "value", raw)
+
+			return 0, fmt.Errorf("%w %q in %s", errInvalidNumber, raw, env)
 		}
 
-		return n, nil
+		return parsed, nil
 	}
 
 	return def, nil
 }
 
 // expandHome replaces a leading ~ with the home directory.
-func expandHome(p string) string {
-	if p != "~" && !strings.HasPrefix(p, "~/") {
-		return p
+func expandHome(rawPath string) string {
+	if rawPath != "~" && !strings.HasPrefix(rawPath, "~/") {
+		return rawPath
 	}
 
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return p
+		return rawPath
 	}
 
-	return filepath.Join(home, p[1:])
+	return filepath.Join(home, rawPath[1:])
 }

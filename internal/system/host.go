@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,8 +12,21 @@ import (
 	"github.com/labbs/terraform-provider-linux/internal/transport"
 )
 
-// Crontab returns the crontab of user, empty when it has none. An empty
-// user means the user running the commands.
+const maxHostnameLen = 253
+
+var (
+	errInvalidSysctlName = errors.New("invalid kernel parameter")
+	errInvalidHostname   = errors.New("invalid host name")
+	errUnexpectedFacts   = errors.New("gathering facts: unexpected output")
+)
+
+// Crontab returns the crontab of user, or an empty string when absent.
+//
+// An empty user selects the account running the provider commands.
+//
+// Example return value:
+//
+//	"0 2 * * * /usr/local/bin/backup.sh\n", nil
 func (c *Client) Crontab(ctx context.Context, user string) (string, error) {
 	res, err := c.Run(ctx, preamble+"exec "+crontabCommand(user, "-l"), nil)
 	if _, ok := transport.ExitCode(err); ok && strings.Contains(string(res.Stderr), "no crontab") {
@@ -26,8 +40,13 @@ func (c *Client) Crontab(ctx context.Context, user string) (string, error) {
 	return string(res.Stdout), nil
 }
 
-// EditCrontab replaces the crontab of user with edit(crontab), and reports
-// whether it changed. Edits of a crontab are serialized.
+// EditCrontab updates user's crontab using edit and reports if it changed.
+//
+// Concurrent edits for the same user are serialized with an internal lock.
+//
+// Example return value when an entry is added:
+//
+//	true, nil
 func (c *Client) EditCrontab(
 	ctx context.Context,
 	user string,
@@ -67,21 +86,42 @@ func userOrCurrent(user string) string {
 
 var sysctlName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
 
-// ValidSysctlName reports whether name can be a kernel parameter.
+// ValidSysctlName reports whether name is a valid kernel parameter key.
+//
+// Valid names start with an alphanumeric character or underscore and may
+// contain dots, slashes, and hyphens.
+//
+// Example result for "net.ipv4.ip_forward":
+//
+//	true
 func ValidSysctlName(name string) bool {
 	return sysctlName.MatchString(name)
 }
 
-// NormalizeSysctl returns a parameter value with single spaces, the way
-// values are compared: sysctl separates the fields of a value with tabs.
+// NormalizeSysctl collapses runs of whitespace in value to single spaces.
+//
+// Linux sysctl separates multi-field values with tabs, so normalization
+// makes comparisons consistent.
+//
+// Example input and output:
+//
+//	"4096\t16384\t4194304" -> "4096 16384 4194304"
 func NormalizeSysctl(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
-// Sysctl returns the current value of a kernel parameter.
+// Sysctl reads and normalizes the current value of kernel parameter name.
+//
+// Invalid parameter names are rejected before invoking sysctl.
+//
+// Example return value for "net.ipv4.ip_forward":
+//
+//	"1", nil
 func (c *Client) Sysctl(ctx context.Context, name string) (string, error) {
 	if !ValidSysctlName(name) {
-		return "", fmt.Errorf("invalid kernel parameter %q", name)
+		slog.WarnContext(ctx, "invalid sysctl parameter name", "name", name)
+
+		return "", fmt.Errorf("%w %q", errInvalidSysctlName, name)
 	}
 
 	out, err := c.exec(ctx, "exec sysctl -n "+q(name), nil)
@@ -92,10 +132,18 @@ func (c *Client) Sysctl(ctx context.Context, name string) (string, error) {
 	return NormalizeSysctl(string(out)), nil
 }
 
-// SetSysctl changes the current value of a kernel parameter.
+// SetSysctl writes value to kernel parameter name on the target host.
+//
+// Invalid parameter names fail before executing sysctl.
+//
+// Example arguments:
+//
+//	"net.ipv4.ip_forward", "1"
 func (c *Client) SetSysctl(ctx context.Context, name, value string) error {
 	if !ValidSysctlName(name) {
-		return fmt.Errorf("invalid kernel parameter %q", name)
+		slog.WarnContext(ctx, "invalid sysctl parameter name", "name", name)
+
+		return fmt.Errorf("%w %q", errInvalidSysctlName, name)
 	}
 
 	_, err := c.exec(ctx, "exec sysctl -q -w "+q(name+"="+value), nil)
@@ -103,19 +151,26 @@ func (c *Client) SetSysctl(ctx context.Context, name, value string) error {
 	return wrap(err, "sysctl", name)
 }
 
-// Hostname returns the current host name and the one in /etc/hostname,
-// which is empty when the file does not exist.
-func (c *Client) Hostname(ctx context.Context) (current, persisted string, err error) {
+// Hostname returns the live host name and the first line of /etc/hostname.
+//
+// When /etc/hostname is missing or unreadable, the persisted value is empty.
+//
+// Example return values:
+//
+//	"web-01", "web-01", nil
+func (c *Client) Hostname(ctx context.Context) (string, string, error) {
 	out, err := c.exec(
 		ctx,
 		script("hostname", `if [ -r /etc/hostname ]; then head -n 1 /etc/hostname; else echo; fi`),
 		nil,
 	)
 	if err != nil {
+		slog.WarnContext(ctx, "failed to read hostname", "err", err)
+
 		return "", "", fmt.Errorf("reading host name: %w", err)
 	}
 
-	current, persisted, _ = strings.Cut(string(out), "\n")
+	current, persisted, _ := strings.Cut(string(out), "\n")
 
 	return strings.TrimSpace(current), strings.TrimSpace(persisted), nil
 }
@@ -124,30 +179,48 @@ var hostname = regexp.MustCompile(
 	`^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$`,
 )
 
-// ValidHostname reports whether name is a valid host name.
+// ValidHostname reports whether name is a valid RFC-style host name.
+//
+// Labels must be 1 to 63 ASCII alphanumeric or hyphen characters with a
+// total length of at most 253 bytes.
+//
+// Example result for "web-01.example.com":
+//
+//	true
 func ValidHostname(name string) bool {
-	return len(name) <= 253 && hostname.MatchString(name)
+	return len(name) <= maxHostnameLen && hostname.MatchString(name)
 }
 
-// SetHostname changes the host name, now and after reboots. It uses
-// hostnamectl when it works, and /etc/hostname otherwise.
+// SetHostname updates the live and persistent host name on the target host.
+//
+// hostnamectl is used when available, falling back to writing /etc/hostname
+// and running hostname.
+//
+// Example host name argument:
+//
+//	"web-01"
 func (c *Client) SetHostname(ctx context.Context, name string) error {
 	if !ValidHostname(name) {
-		return fmt.Errorf("invalid host name %q", name)
+		slog.WarnContext(ctx, "invalid hostname", "name", name)
+
+		return fmt.Errorf("%w %q", errInvalidHostname, name)
 	}
 
 	_, err := c.exec(
 		ctx,
 		script(
 			"n="+q(name),
-			`if command -v hostnamectl >/dev/null 2>&1 && hostnamectl set-hostname "$n" 2>/dev/null; then exit 0; fi`,
-			"set -e",
+			`if command -v hostnamectl >/dev/null 2>&1 && `+
+				`hostnamectl set-hostname "$n" 2>/dev/null; then exit 0; fi`,
+			shellSetE,
 			`printf '%s\n' "$n" > /etc/hostname`,
 			`hostname "$n"`,
 		),
 		nil,
 	)
 	if err != nil {
+		slog.WarnContext(ctx, "failed to set hostname", "name", name, "err", err)
+
 		return fmt.Errorf("setting host name: %w", err)
 	}
 
@@ -193,10 +266,19 @@ printf 'cpu_count=%s\n' "$(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo
 awk '/^MemTotal:/ { printf "memory_total=%.0f\n", $2 * 1024 }' /proc/meminfo
 `
 
-// Facts gathers facts about the host.
+// Facts collects system identity, OS, CPU, and memory details from the
+// host.
+//
+// Values are parsed from key=value lines emitted by a single probe script.
+//
+// Example Facts value:
+//
+//	Facts{Hostname: "web-01", Architecture: "x86_64", InitSystem: "systemd"}
 func (c *Client) Facts(ctx context.Context) (*Facts, error) {
 	out, err := c.exec(ctx, factsScript, nil)
 	if err != nil {
+		slog.WarnContext(ctx, "failed to gather host facts", "err", err)
+
 		return nil, fmt.Errorf("gathering facts: %w", err)
 	}
 
@@ -206,14 +288,14 @@ func (c *Client) Facts(ctx context.Context) (*Facts, error) {
 func parseFacts(out string) (*Facts, error) {
 	values := map[string]string{}
 
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if key, value, ok := strings.Cut(line, "="); ok {
 			values[key] = value
 		}
 	}
 
 	if values["kernel_release"] == "" {
-		return nil, errors.New("gathering facts: unexpected output")
+		return nil, errUnexpectedFacts
 	}
 
 	facts := &Facts{
@@ -230,12 +312,12 @@ func parseFacts(out string) (*Facts, error) {
 		PackageManager:    values["package_manager"],
 		MachineID:         values["machine_id"],
 	}
-	if facts.PackageManager == "none" {
+	if facts.PackageManager == valueNone {
 		facts.PackageManager = ""
 	}
 
-	facts.CPUCount, _ = strconv.ParseInt(values["cpu_count"], 10, 64)
-	facts.MemoryTotal, _ = strconv.ParseInt(values["memory_total"], 10, 64)
+	facts.CPUCount, _ = strconv.ParseInt(values["cpu_count"], decimalBase, bitSize64)
+	facts.MemoryTotal, _ = strconv.ParseInt(values["memory_total"], decimalBase, bitSize64)
 
 	return facts, nil
 }

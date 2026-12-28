@@ -25,8 +25,8 @@ var (
 
 const defaultSysctlFile = "/etc/sysctl.d/99-terraform.conf"
 
-// NewSysctlResource returns the linux_sysctl resource.
-func NewSysctlResource() resource.Resource {
+// newSysctlResource returns the linux_sysctl resource.
+func newSysctlResource() *sysctlResource {
 	return &sysctlResource{}
 }
 
@@ -69,7 +69,8 @@ func (r *sysctlResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Sets a kernel parameter now, with `sysctl -w`, and after reboots, in a file of `/etc/sysctl.d`. " +
+		MarkdownDescription: "Sets a kernel parameter now, with `sysctl -w`, and after " +
+			"reboots, in a file of `/etc/sysctl.d`. " +
 			"Destroying the resource removes the parameter from the file but leaves its current value.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -77,7 +78,7 @@ func (r *sysctlResource) Schema(
 				MarkdownDescription: "Name of the parameter.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"name": schema.StringAttribute{
+			attrName: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Name of the parameter, such as `net.ipv4.ip_forward`.",
 				Validators: []validator.String{
@@ -138,23 +139,27 @@ func (r *sysctlResource) Read(
 	content, err := r.client.ReadFile(ctx, state.File.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read sysctl file", err.Error())
+
 		return
 	}
 
 	// Without its line, the parameter would be lost on reboot: set it again.
 	if !state.line().Present(string(content)) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	current, err := r.client.Sysctl(ctx, state.Name.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read kernel parameter", err.Error())
+
 		return
 	}
 
@@ -213,11 +218,12 @@ func (r *sysctlResource) ImportState(
 	value, err := r.client.Sysctl(ctx, req.ID)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read kernel parameter", err.Error())
+
 		return
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attrName), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("value"), value)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("file"), defaultSysctlFile)...)
 }
@@ -225,18 +231,23 @@ func (r *sysctlResource) ImportState(
 // set applies the parameter, then persists it.
 func (r *sysctlResource) set(
 	ctx context.Context,
-	m *sysctlModel,
+	model *sysctlModel,
 	addError func(string, string),
 ) bool {
-	if err := r.client.SetSysctl(ctx, m.Name.ValueString(), m.Value.ValueString()); err != nil {
+	if err := r.client.SetSysctl(
+		ctx,
+		model.Name.ValueString(),
+		model.Value.ValueString(),
+	); err != nil {
 		addError("Cannot set kernel parameter", err.Error())
+
 		return false
 	}
 
-	line := m.line()
+	line := model.line()
 	_, err := r.client.EditFile(
 		ctx,
-		m.File.ValueString(),
+		model.File.ValueString(),
 		&system.Attributes{Mode: "0644"},
 		func(content []byte) ([]byte, error) {
 			return []byte(line.Ensure(string(content))), nil
@@ -244,6 +255,7 @@ func (r *sysctlResource) set(
 	)
 	if err != nil {
 		addError("Cannot persist kernel parameter", err.Error())
+
 		return false
 	}
 

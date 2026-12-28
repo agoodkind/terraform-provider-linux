@@ -6,11 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -39,8 +42,8 @@ var (
 	_ resource.ResourceWithModifyPlan       = (*fileResource)(nil)
 )
 
-// NewFileResource returns the linux_file resource.
-func NewFileResource() resource.Resource {
+// newFileResource returns the linux_file resource.
+func newFileResource() *fileResource {
 	return &fileResource{}
 }
 
@@ -70,8 +73,13 @@ func (m *fileModel) data() ([]byte, bool, error) {
 		}
 
 		data, err := base64.StdEncoding.DecodeString(m.ContentBase64.ValueString())
+		if err != nil {
+			slog.Warn("failed to decode base64 file content", "err", err)
 
-		return data, true, err
+			return nil, true, fmt.Errorf("decoding base64 content: %w", err)
+		}
+
+		return data, true, nil
 	}
 
 	if m.Content.IsUnknown() {
@@ -103,20 +111,22 @@ func (r *fileResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manages a file: its content, permissions and ownership. The file is replaced atomically, so readers never see it half written.",
+		MarkdownDescription: "Manages a file: its content, permissions and ownership. The " +
+			"file is replaced atomically, so " +
+			"readers never see it half written.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
-				MarkdownDescription: "Path of the file.",
+				MarkdownDescription: descFilePath,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "Absolute path of the file.",
+				MarkdownDescription: descAbsoluteFilePath,
 				Validators:          []validator.String{pathValidator{}},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"content": schema.StringAttribute{
+			attrContent: schema.StringAttribute{
 				Optional: true,
 				MarkdownDescription: "Content of the file, as UTF-8 text. " +
 					"Conflicts with `content_base64` and `content_wo`.",
@@ -146,34 +156,34 @@ func (r *fileResource) Schema(
 					int64validator.AlsoRequires(path.MatchRoot(contentWOAttribute)),
 				},
 			},
-			"mode": schema.StringAttribute{
+			attrMode: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString("0644"),
 				MarkdownDescription: "Permissions, in octal. Defaults to `0644`.",
 				Validators:          []validator.String{modeValidator},
 			},
-			"owner": schema.StringAttribute{
+			attrOwner: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Owner, as a user name or UID. Defaults to the user running the commands.",
+				MarkdownDescription: descOwner,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
-			"group": schema.StringAttribute{
+			attrGroup: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Group, as a group name or GID. Defaults to the primary group of the user running the commands.",
+				MarkdownDescription: descGroup,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
-			"create_parents": schema.BoolAttribute{
+			attrCreateParents: schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(true),
 				MarkdownDescription: "Create missing parent directories. They are not removed with the file. Defaults to `true`.",
 			},
-			"sha256": schema.StringAttribute{
+			attrSHA256: schema.StringAttribute{
 				Computed: true,
 				MarkdownDescription: "SHA-256 digest of the content, hex-encoded. " +
 					"Known at plan time for `content` and `content_base64`; " +
@@ -213,7 +223,7 @@ func (r *fileResource) ModifyPlan(
 		return
 	}
 
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("sha256"), sum)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(attrSHA256), sum)...)
 }
 
 func plannedSHA256(
@@ -288,6 +298,7 @@ func (r *fileResource) Create(
 		plan.CreateParents.ValueBool(),
 	); err != nil {
 		resp.Diagnostics.AddError("Cannot create file", err.Error())
+
 		return
 	}
 
@@ -311,16 +322,18 @@ func (r *fileResource) Read(
 		return
 	}
 
-	p := state.Path.ValueString()
+	filePath := state.Path.ValueString()
 
-	info, err := r.client.Stat(ctx, p)
+	info, err := r.client.Stat(ctx, filePath)
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
 		return
 	}
 
@@ -328,7 +341,7 @@ func (r *fileResource) Read(
 		// Recreating the resource replaces whatever is there with a file.
 		resp.Diagnostics.AddWarning(
 			"Not a regular file",
-			fmt.Sprintf("%s is a %s, it will be replaced by a file.", p, info.Type),
+			fmt.Sprintf("%s is a %s, it will be replaced by a file.", filePath, info.Type),
 		)
 		resp.State.RemoveResource(ctx)
 
@@ -336,9 +349,10 @@ func (r *fileResource) Read(
 	}
 
 	// Only download the content when it changed.
-	sum, err := r.client.FileSHA256(ctx, p)
+	sum, err := r.client.FileSHA256(ctx, filePath)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
 		return
 	}
 
@@ -348,9 +362,10 @@ func (r *fileResource) Read(
 		state.ContentWO = types.StringNull()
 		state.SHA256 = types.StringValue(sum)
 	} else if sum != state.SHA256.ValueString() {
-		data, err := r.client.ReadFile(ctx, p)
+		data, err := r.client.ReadFile(ctx, filePath)
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot read file", err.Error())
+
 			return
 		}
 
@@ -416,6 +431,7 @@ func (r *fileResource) Update(
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot update file", err.Error())
+
 		return
 	}
 
@@ -457,24 +473,25 @@ func (r *fileResource) ImportState(
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("path"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attrPath), req.ID)...)
 }
 
 // refreshAttributes stores the actual mode, owner and group of the file.
 func (r *fileResource) refreshAttributes(
 	ctx context.Context,
-	m *fileModel,
+	model *fileModel,
 	addError func(string, string),
 ) {
-	info, err := r.client.Stat(ctx, m.Path.ValueString())
+	info, err := r.client.Stat(ctx, model.Path.ValueString())
 	if err != nil {
 		addError("Cannot read file", err.Error())
+
 		return
 	}
 
-	m.Mode = modeValue(m.Mode, info.Mode)
-	m.Owner = ownerValue(m.Owner, info.Owner, info.UID)
-	m.Group = ownerValue(m.Group, info.Group, info.GID)
+	model.Mode = modeValue(model.Mode, info.Mode)
+	model.Owner = ownerValue(model.Owner, info.Owner, info.UID)
+	model.Group = ownerValue(model.Group, info.Group, info.GID)
 }
 
 func resolveFileContent(
@@ -544,4 +561,121 @@ func decodeAppliedSHA256(document []byte) string {
 	}
 
 	return decoded.SHA256
+}
+
+var _ datasource.DataSourceWithConfigure = (*fileDataSource)(nil)
+
+// newFileDataSource returns the linux_file data source.
+func newFileDataSource() *fileDataSource {
+	return &fileDataSource{}
+}
+
+type fileDataSource struct {
+	dataSourceBase
+}
+
+type fileDataModel struct {
+	ID            types.String `tfsdk:"id"`
+	Path          types.String `tfsdk:"path"`
+	Content       types.String `tfsdk:"content"`
+	ContentBase64 types.String `tfsdk:"content_base64"`
+	SHA256        types.String `tfsdk:"sha256"`
+	Mode          types.String `tfsdk:"mode"`
+	Owner         types.String `tfsdk:"owner"`
+	Group         types.String `tfsdk:"group"`
+}
+
+func (d *fileDataSource) Metadata(
+	_ context.Context,
+	req datasource.MetadataRequest,
+	resp *datasource.MetadataResponse,
+) {
+	resp.TypeName = req.ProviderTypeName + "_file"
+}
+
+func (d *fileDataSource) Schema(
+	_ context.Context,
+	_ datasource.SchemaRequest,
+	resp *datasource.SchemaResponse,
+) {
+	resp.Schema = dsschema.Schema{
+		MarkdownDescription: "Reads a file.",
+		Attributes: map[string]dsschema.Attribute{
+			"id": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: descFilePath,
+			},
+			attrPath: dsschema.StringAttribute{
+				Required:            true,
+				MarkdownDescription: descAbsoluteFilePath,
+				Validators:          []validator.String{pathValidator{}},
+			},
+			attrContent: dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Content of the file, as text.",
+			},
+			"content_base64": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Content of the file, base64-encoded.",
+			},
+			attrSHA256: dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "SHA-256 digest of the content, hex-encoded.",
+			},
+			attrMode: dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Permissions, as four octal digits.",
+			},
+			attrOwner: dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Owner name, or UID when it has none.",
+			},
+			attrGroup: dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Group name, or GID when it has none.",
+			},
+		},
+	}
+}
+
+func (d *fileDataSource) Read(
+	ctx context.Context,
+	req datasource.ReadRequest,
+	resp *datasource.ReadResponse,
+) {
+	var model fileDataModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	filePath := model.Path.ValueString()
+	info, err := d.client.Stat(ctx, filePath)
+	if err != nil {
+		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
+		return
+	}
+
+	if info.Type == system.TypeDirectory {
+		resp.Diagnostics.AddError("Cannot read file", filePath+" is a directory.")
+
+		return
+	}
+
+	data, err := d.client.ReadFile(ctx, filePath)
+	if err != nil {
+		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
+		return
+	}
+
+	model.ID = model.Path
+	model.Content = types.StringValue(string(data))
+	model.ContentBase64 = types.StringValue(base64.StdEncoding.EncodeToString(data))
+	model.SHA256 = types.StringValue(sha256Hex(data))
+	model.Mode = types.StringValue(info.Mode)
+	model.Owner = types.StringValue(info.Owner)
+	model.Group = types.StringValue(info.Group)
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }

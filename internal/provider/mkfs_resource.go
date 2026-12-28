@@ -26,10 +26,12 @@ var (
 	_ resource.ResourceWithValidateConfig = (*filesystemResource)(nil)
 )
 
-// NewFilesystemResource returns the linux_filesystem resource.
-func NewFilesystemResource() resource.Resource {
+// newFilesystemResource returns the linux_filesystem resource.
+func newFilesystemResource() *filesystemResource {
 	return &filesystemResource{}
 }
+
+const maxFSLabelLen = 16
 
 type filesystemResource struct {
 	resourceBase
@@ -62,9 +64,12 @@ func (r *filesystemResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Makes sure a device holds a file system, or a swap area, formatting it only when it is empty.\n\n" +
-			"A device that already holds a file system of the requested `type` is used as it is, with its data, like cloud-init does: only its label is changed when needed. " +
-			"A device that holds anything else (another file system, a partition table, an LVM or RAID member...) is an error, unless `overwrite` is set. " +
+		MarkdownDescription: "Makes sure a device holds a file system, or a swap area, formatting it only when it is " +
+			"empty.\n\n" +
+			"A device that already holds a file system of the requested `type` is used as it is, with its " +
+			"data, like cloud-init does: only its label is changed when needed. " +
+			"A device that holds anything else (another file system, a partition table, an LVM or RAID " +
+			"member...) is an error, unless `overwrite` is set. " +
 			"Destroying the resource leaves the file system and its data in place.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -72,13 +77,15 @@ func (r *filesystemResource) Schema(
 				MarkdownDescription: "Path of the device.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"device": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Device to format, such as `linux_partition.data.path`. The resource waits up to 2 minutes for it to appear.",
-				Validators:          []validator.String{pathValidator{}},
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			attrDevice: schema.StringAttribute{
+				Required: true,
+				MarkdownDescription: "Device to format, such as " +
+					"`linux_partition.data.path`. The resource waits up to 2 minutes for " +
+					"it to appear.",
+				Validators:    []validator.String{pathValidator{}},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"type": schema.StringAttribute{
+			attrType: schema.StringAttribute{
 				Required: true,
 				MarkdownDescription: "File system type: " + strings.Join(
 					quoteAll(system.FilesystemTypes),
@@ -90,16 +97,21 @@ func (r *filesystemResource) Schema(
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"label": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				MarkdownDescription: "File system label, available as `/dev/disk/by-label/<label>` and `LABEL=<label>` in `linux_mount`. Changing it relabels the file system without formatting it. Defaults to the existing label.",
-				Validators:          []validator.String{stringvalidator.LengthBetween(1, 16)},
+				Optional: true,
+				Computed: true,
+				MarkdownDescription: "File system label, available as `/dev/disk/by-label/<label>` and `LABEL=<label>` in " +
+					"`linux_mount`. Changing it relabels the file system without formatting it. Defaults to the " +
+					"existing label.",
+				Validators: []validator.String{
+					stringvalidator.LengthBetween(1, maxFSLabelLen),
+				},
 			},
 			"overwrite": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(false),
-				MarkdownDescription: "Erase whatever the device holds and format it, even a file system of the requested type. **This destroys its data.** Only used when the resource is created. Defaults to `false`.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				MarkdownDescription: "Erase whatever the device holds and format it, even a file system of the requested type. " +
+					"**This destroys its data.** Only used when the resource is created. Defaults to `false`.",
 			},
 			"mkfs_options": schema.ListAttribute{
 				Optional:            true,
@@ -107,19 +119,24 @@ func (r *filesystemResource) Schema(
 				MarkdownDescription: "Extra arguments for `mkfs`, such as `[\"-m\", \"1\"]` for ext4. Only used when formatting.",
 			},
 			"grow": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(false),
-				MarkdownDescription: "Grow the file system to the size of the device when the device grows, for instance after enlarging a cloud volume and its partition. Supported for ext2/3/4, and for xfs and btrfs while they are mounted. Defaults to `false`.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				MarkdownDescription: "Grow the file system to the size of the device when the device grows, for instance after " +
+					"enlarging a cloud volume and its partition. Supported for ext2/3/4, and for xfs and btrfs " +
+					"while they are mounted. Defaults to `false`.",
 			},
-			"triggers": schema.MapAttribute{
-				Optional:            true,
-				ElementType:         types.StringType,
-				MarkdownDescription: "Arbitrary values that grow the file system again, when `grow` is set, when they change. Use `{ size = linux_partition.data.size_bytes }` to grow it in the same apply as its partition.",
+			attrTriggers: schema.MapAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				MarkdownDescription: "Arbitrary values that grow the file system again, " +
+					"when `grow` is set, when they change. Use `{ " +
+					"size = linux_partition.data.size_bytes }` to grow it in the same apply as its partition.",
 			},
-			"uuid": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "UUID of the file system, to mount it with `UUID=<uuid>`, which does not depend on device names.",
+			attrUUID: schema.StringAttribute{
+				Computed: true,
+				MarkdownDescription: "UUID of the file system, to mount it with `UUID=<uuid>`, which does not depend on device " +
+					"names.",
 			},
 			"device_size": schema.Int64Attribute{
 				Computed:            true,
@@ -134,33 +151,33 @@ func (r *filesystemResource) ValidateConfig(
 	req resource.ValidateConfigRequest,
 	resp *resource.ValidateConfigResponse,
 ) {
-	var m filesystemModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
-	if resp.Diagnostics.HasError() || m.Type.IsUnknown() || m.Grow.IsUnknown() {
+	var model filesystemModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() || model.Type.IsUnknown() || model.Grow.IsUnknown() {
 		return
 	}
 
-	if m.Grow.ValueBool() &&
-		!slices.Contains(system.GrowableFilesystemTypes, m.Type.ValueString()) {
+	if model.Grow.ValueBool() &&
+		!slices.Contains(system.GrowableFilesystemTypes, model.Type.ValueString()) {
 		resp.Diagnostics.AddAttributeError(
 			path.Root("grow"),
 			"Cannot grow this file system",
 			fmt.Sprintf(
 				"%s file systems cannot be grown: grow is supported for %s.",
-				m.Type.ValueString(),
+				model.Type.ValueString(),
 				strings.Join(system.GrowableFilesystemTypes, ", "),
 			),
 		)
 	}
 }
 
-// ModifyPlan keeps the identity of a file system that stays in place, and
-// plans growing it when its device grew.
 func (r *filesystemResource) ModifyPlan(
 	ctx context.Context,
 	req resource.ModifyPlanRequest,
 	resp *resource.ModifyPlanResponse,
 ) {
+	// Keep the identity of a file system that stays in place, and plan growing
+	// it when its device grew.
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
 		return
 	}
@@ -175,7 +192,7 @@ func (r *filesystemResource) ModifyPlan(
 
 	if !plan.Device.Equal(state.Device) || !plan.Type.Equal(state.Type) {
 		resp.Diagnostics.Append(
-			resp.Plan.SetAttribute(ctx, path.Root("uuid"), types.StringUnknown())...,
+			resp.Plan.SetAttribute(ctx, path.Root(attrUUID), types.StringUnknown())...,
 		)
 		resp.Diagnostics.Append(
 			resp.Plan.SetAttribute(ctx, path.Root("device_size"), types.Int64Unknown())...,
@@ -184,7 +201,7 @@ func (r *filesystemResource) ModifyPlan(
 		return
 	}
 
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("uuid"), state.UUID)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(attrUUID), state.UUID)...)
 	if config.Label.IsNull() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("label"), state.Label)...)
 	}
@@ -232,15 +249,17 @@ func (r *filesystemResource) Create(
 	)
 	if errors.Is(err, system.ErrFormatted) {
 		resp.Diagnostics.AddAttributeError(
-			path.Root("device"),
+			path.Root(attrDevice),
 			"Device already formatted",
 			err.Error(),
 		)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot create file system", err.Error())
+
 		return
 	}
 
@@ -250,12 +269,14 @@ func (r *filesystemResource) Create(
 		if err := r.client.GrowFilesystem(ctx, dev, fsType); err != nil && fsType != "xfs" &&
 			fsType != "btrfs" {
 			resp.Diagnostics.AddError("Cannot grow file system", err.Error())
+
 			return
 		}
 
 		info, err := r.client.DeviceInfo(ctx, dev)
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot read file system", err.Error())
+
 			return
 		}
 
@@ -285,10 +306,7 @@ func (r *filesystemResource) Read(
 	if system.IsNotExist(err) {
 		resp.Diagnostics.AddWarning(
 			"Device not found",
-			fmt.Sprintf(
-				"%s does not exist: the file system will be created when it is back, unless it holds data.",
-				dev,
-			),
+			dev+" does not exist: the file system will be created when it is back, unless it holds data.",
 		)
 		resp.State.RemoveResource(ctx)
 
@@ -297,6 +315,7 @@ func (r *filesystemResource) Read(
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file system", err.Error())
+
 		return
 	}
 
@@ -304,6 +323,7 @@ func (r *filesystemResource) Read(
 	case state.Type.ValueString():
 	case "":
 		resp.State.RemoveResource(ctx)
+
 		return
 	default:
 		// Creating it again fails, unless overwrite is set.
@@ -347,6 +367,7 @@ func (r *filesystemResource) Update(
 			plan.Label.ValueString(),
 		); err != nil {
 			resp.Diagnostics.AddError("Cannot change label", err.Error())
+
 			return
 		}
 	}
@@ -354,6 +375,7 @@ func (r *filesystemResource) Update(
 	if plan.Grow.ValueBool() && plan.DeviceSize.IsUnknown() {
 		if err := r.client.GrowFilesystem(ctx, dev, fsType); err != nil {
 			resp.Diagnostics.AddError("Cannot grow file system", err.Error())
+
 			return
 		}
 	}
@@ -361,6 +383,7 @@ func (r *filesystemResource) Update(
 	info, err := r.client.DeviceInfo(ctx, dev)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file system", err.Error())
+
 		return
 	}
 
@@ -373,10 +396,10 @@ func (r *filesystemResource) Update(
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
 
-// Delete leaves the file system in place: wiping it would lose its data.
 func (r *filesystemResource) Delete(
 	context.Context,
 	resource.DeleteRequest,
 	*resource.DeleteResponse,
 ) {
+	// Leave the file system in place: wiping it would lose its data.
 }
