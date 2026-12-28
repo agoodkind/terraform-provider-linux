@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"maps"
 	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -20,8 +21,8 @@ import (
 
 var _ resource.ResourceWithConfigure = (*fileLineResource)(nil)
 
-// NewFileLineResource returns the linux_file_line resource.
-func NewFileLineResource() resource.Resource {
+// newFileLineResource returns the linux_file_line resource.
+func newFileLineResource() *fileLineResource {
 	return &fileLineResource{}
 }
 
@@ -65,23 +66,27 @@ func (m *fileLineModel) lineValue() string {
 func insertPositionAttributes(what string) map[string]schema.Attribute {
 	return map[string]schema.Attribute{
 		"insert_after": schema.StringAttribute{
-			Optional:            true,
-			MarkdownDescription: "Regular expression: insert the " + what + " after the last line matching it. Without a match, or when unset, the " + what + " goes at the end of the file.",
+			Optional: true,
+			MarkdownDescription: "Regular expression: insert the " + what +
+				" after the last line matching it. Without a match, or when unset, the " +
+				what + " goes at the end of the file.",
 			Validators: []validator.String{
 				regexValidator{},
 				stringvalidator.ConflictsWith(path.MatchRoot("insert_before")),
 			},
 		},
 		"insert_before": schema.StringAttribute{
-			Optional:            true,
-			MarkdownDescription: "Regular expression: insert the " + what + " before the first line matching it. Use `.*` for the beginning of the file.",
-			Validators:          []validator.String{regexValidator{}},
+			Optional: true,
+			MarkdownDescription: "Regular expression: insert the " + what +
+				" before the first line matching it. Use `.*` for the beginning of the file.",
+			Validators: []validator.String{regexValidator{}},
 		},
 		"create": schema.BoolAttribute{
-			Optional:            true,
-			Computed:            true,
-			Default:             booldefault.StaticBool(false),
-			MarkdownDescription: "Create the file, with mode `0644`, when it does not exist. Otherwise a missing file is an error. Defaults to `false`.",
+			Optional: true,
+			Computed: true,
+			Default:  booldefault.StaticBool(false),
+			MarkdownDescription: "Create the file, with mode `0644`, when it does not exist. Otherwise a missing file is an " +
+				"error. Defaults to `false`.",
 		},
 	}
 }
@@ -102,12 +107,12 @@ func (r *fileLineResource) Schema(
 	attributes := map[string]schema.Attribute{
 		"id": schema.StringAttribute{
 			Computed:            true,
-			MarkdownDescription: "Random identifier.",
+			MarkdownDescription: descRandomID,
 			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 		},
-		"path": schema.StringAttribute{
+		attrPath: schema.StringAttribute{
 			Required:            true,
-			MarkdownDescription: "Absolute path of the file.",
+			MarkdownDescription: descAbsoluteFilePath,
 			Validators:          []validator.String{pathValidator{}},
 			PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 		},
@@ -124,24 +129,28 @@ func (r *fileLineResource) Schema(
 		"match": schema.StringAttribute{
 			Optional: true,
 			MarkdownDescription: "Regular expression selecting the line to replace with `line`: the last line matching it. " +
-				"It should match `line` too, such as `^#?PermitRootLogin ` for `PermitRootLogin no`, so that the line is found again on the next run.",
+				"It should match `line` too, such as `^#?PermitRootLogin ` for `PermitRootLogin no`, so that " +
+				"the line is found again on the next run.",
 			Validators: []validator.String{regexValidator{}},
 		},
 		"remove_on_destroy": schema.BoolAttribute{
-			Optional:            true,
-			Computed:            true,
-			Default:             booldefault.StaticBool(true),
-			MarkdownDescription: "Remove `line` from the file when the resource is destroyed. A line it replaced is not restored. Defaults to `true`.",
+			Optional: true,
+			Computed: true,
+			Default:  booldefault.StaticBool(true),
+			MarkdownDescription: "Remove `line` from the file when the resource is " +
+				"destroyed. A line it replaced is not restored. " +
+				"Defaults to `true`.",
 		},
 	}
 
-	for name, attribute := range insertPositionAttributes("line") {
-		attributes[name] = attribute
-	}
+	maps.Copy(attributes, insertPositionAttributes("line"))
 
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Ensures a line is in a file, like Ansible's `lineinfile`: the last line matching `match` is replaced, " +
-			"or the line is inserted. Other lines are left untouched. When the line is no longer there, Terraform plans to add it again.",
+		MarkdownDescription: "Ensures a line is in a file, like Ansible's `lineinfile`: " +
+			"the last line matching `match` is " +
+			"replaced, " +
+			"or the line is inserted. Other lines are left untouched. When the line is no longer there, " +
+			"Terraform plans to add it again.",
 		Attributes: attributes,
 	}
 }
@@ -179,16 +188,19 @@ func (r *fileLineResource) Read(
 	content, err := r.client.ReadFile(ctx, state.Path.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
 		return
 	}
 
 	if !state.spec().Present(string(content)) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
@@ -271,6 +283,7 @@ func (r *fileLineResource) ensure(
 	)
 	if err != nil {
 		addError("Cannot edit file", err.Error())
+
 		return false
 	}
 

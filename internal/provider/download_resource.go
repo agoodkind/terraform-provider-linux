@@ -35,8 +35,8 @@ var (
 	)
 )
 
-// NewDownloadResource returns the linux_download resource.
-func NewDownloadResource() resource.Resource {
+// newDownloadResource returns the linux_download resource.
+func newDownloadResource() *downloadResource {
 	return &downloadResource{}
 }
 
@@ -77,53 +77,61 @@ func (r *downloadResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Downloads a file from a URL to the host, with `curl` or `wget` run on the host. The file is downloaded again when `url` or `sha256` changes, or when it was modified outside of Terraform. It is replaced atomically, and only once its checksum is verified.",
+		MarkdownDescription: "Downloads a file from a URL to the host, with `curl` or " +
+			"`wget` run on the host. The file is " +
+			"downloaded again when `url` or `sha256` changes, or when it was modified outside of Terraform. " +
+			"It is replaced atomically, and only once its checksum is verified.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
-				MarkdownDescription: "Path of the file.",
+				MarkdownDescription: descFilePath,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"url": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "URL to download, fetched from the host. Any scheme that `curl` (or `wget`) supports, such as `https://` or `file://`. Changing it downloads the file again.",
-				Validators:          []validator.String{urlValidator},
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				Required: true,
+				MarkdownDescription: "URL to download, fetched from the host. Any scheme " +
+					"that `curl` (or `wget`) supports, such as " +
+					"`https://` or `file://`. Changing it downloads the file again.",
+				Validators:    []validator.String{urlValidator},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Absolute path of the file on the host.",
 				Validators:          []validator.String{pathValidator{}},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"sha256": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				MarkdownDescription: "Expected SHA-256 digest of the file, hex-encoded. A download with another digest fails and leaves the file as it was. When unset, the digest of the downloaded file. Set it to protect against tampered downloads, and to know the content at plan time.",
-				Validators:          []validator.String{sha256Validator},
+			attrSHA256: schema.StringAttribute{
+				Optional: true,
+				Computed: true,
+				MarkdownDescription: "Expected SHA-256 digest of the file, hex-encoded. A " +
+					"download with another digest fails and " +
+					"leaves the file as it was. When unset, the digest of the downloaded file. Set it to protect " +
+					"against tampered downloads, and to know the content at plan time.",
+				Validators: []validator.String{sha256Validator},
 			},
-			"mode": schema.StringAttribute{
+			attrMode: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString("0644"),
 				MarkdownDescription: "Permissions, in octal. Defaults to `0644`.",
 				Validators:          []validator.String{modeValidator},
 			},
-			"owner": schema.StringAttribute{
+			attrOwner: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Owner, as a user name or UID. Defaults to the user running the commands.",
+				MarkdownDescription: descOwner,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
-			"group": schema.StringAttribute{
+			attrGroup: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Group, as a group name or GID. Defaults to the primary group of the user running the commands.",
+				MarkdownDescription: descGroup,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
-			"create_parents": schema.BoolAttribute{
+			attrCreateParents: schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(true),
@@ -133,13 +141,13 @@ func (r *downloadResource) Schema(
 	}
 }
 
-// ModifyPlan plans the digest: the configured one, the current one when the
-// same file stays in place, or an unknown one when it is downloaded again.
 func (r *downloadResource) ModifyPlan(
 	ctx context.Context,
 	req resource.ModifyPlanRequest,
 	resp *resource.ModifyPlanResponse,
 ) {
+	// Plan the digest: configured, current when the same file stays, or unknown
+	// when it will be downloaded again.
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
 		return
 	}
@@ -155,13 +163,13 @@ func (r *downloadResource) ModifyPlan(
 	switch {
 	case !config.SHA256.IsNull():
 		if !config.SHA256.Equal(state.SHA256) {
-			resp.RequiresReplace.Append(path.Root("sha256"))
+			resp.RequiresReplace.Append(path.Root(attrSHA256))
 		}
 	case plan.URL.Equal(state.URL) && plan.Path.Equal(state.Path):
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("sha256"), state.SHA256)...)
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(attrSHA256), state.SHA256)...)
 	default:
 		resp.Diagnostics.Append(
-			resp.Plan.SetAttribute(ctx, path.Root("sha256"), types.StringUnknown())...,
+			resp.Plan.SetAttribute(ctx, path.Root(attrSHA256), types.StringUnknown())...,
 		)
 	}
 }
@@ -187,6 +195,7 @@ func (r *downloadResource) Create(
 	)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot download file", err.Error())
+
 		return
 	}
 
@@ -207,32 +216,35 @@ func (r *downloadResource) Read(
 		return
 	}
 
-	p := state.Path.ValueString()
+	filePath := state.Path.ValueString()
 
-	info, err := r.client.Stat(ctx, p)
+	info, err := r.client.Stat(ctx, filePath)
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
 		return
 	}
 
 	if info.Type != system.TypeFile {
 		resp.Diagnostics.AddWarning(
 			"Not a regular file",
-			fmt.Sprintf("%s is a %s, it will be replaced by the download.", p, info.Type),
+			fmt.Sprintf("%s is a %s, it will be replaced by the download.", filePath, info.Type),
 		)
 		resp.State.RemoveResource(ctx)
 
 		return
 	}
 
-	sum, err := r.client.FileSHA256(ctx, p)
+	sum, err := r.client.FileSHA256(ctx, filePath)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
 		return
 	}
 
@@ -241,7 +253,7 @@ func (r *downloadResource) Read(
 			"File changed outside of Terraform",
 			fmt.Sprintf(
 				"The content of %s changed since it was downloaded: it will be downloaded again.",
-				p,
+				filePath,
 			),
 		)
 		resp.State.RemoveResource(ctx)
@@ -260,13 +272,13 @@ func (r *downloadResource) Read(
 	resp.Diagnostics.Append(resp.State.Set(ctx, state)...)
 }
 
-// Update changes the permissions and ownership: any other change downloads
-// the file again, through a replacement.
 func (r *downloadResource) Update(
 	ctx context.Context,
 	req resource.UpdateRequest,
 	resp *resource.UpdateResponse,
 ) {
+	// Update changes permissions and ownership; any other change replaces the
+	// resource and downloads the file again.
 	var plan, state downloadModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -281,6 +293,7 @@ func (r *downloadResource) Update(
 			plan.attributes(),
 		); err != nil {
 			resp.Diagnostics.AddError("Cannot update file", err.Error())
+
 			return
 		}
 	}
@@ -310,16 +323,17 @@ func (r *downloadResource) Delete(
 // refreshAttributes stores the actual mode, owner and group of the file.
 func (r *downloadResource) refreshAttributes(
 	ctx context.Context,
-	m *downloadModel,
+	model *downloadModel,
 	addError func(string, string),
 ) {
-	info, err := r.client.Stat(ctx, m.Path.ValueString())
+	info, err := r.client.Stat(ctx, model.Path.ValueString())
 	if err != nil {
 		addError("Cannot read file", err.Error())
+
 		return
 	}
 
-	m.Mode = modeValue(m.Mode, info.Mode)
-	m.Owner = ownerValue(m.Owner, info.Owner, info.UID)
-	m.Group = ownerValue(m.Group, info.Group, info.GID)
+	model.Mode = modeValue(model.Mode, info.Mode)
+	model.Owner = ownerValue(model.Owner, info.Owner, info.UID)
+	model.Group = ownerValue(model.Group, info.Group, info.GID)
 }

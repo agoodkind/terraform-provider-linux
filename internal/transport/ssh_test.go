@@ -87,6 +87,7 @@ func startTestServer(t *testing.T, password string, authorized ssh.PublicKey) *t
 
 func (s *testServer) host() string {
 	host, _, _ := net.SplitHostPort(s.addr)
+
 	return host
 }
 
@@ -113,6 +114,7 @@ func (s *testServer) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 	conn, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 	if err != nil {
 		_ = nc.Close()
+
 		return
 	}
 
@@ -140,6 +142,7 @@ func (s *testServer) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 			}
 			if err := ssh.Unmarshal(newCh.ExtraData(), &target); err != nil {
 				_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+
 				continue
 			}
 
@@ -149,12 +152,14 @@ func (s *testServer) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 			)
 			if err != nil {
 				_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+
 				continue
 			}
 
 			ch, chReqs, err := newCh.Accept()
 			if err != nil {
 				_ = upstream.Close()
+
 				continue
 			}
 
@@ -177,12 +182,14 @@ func serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	for req := range reqs {
 		if req.Type != "exec" {
 			_ = req.Reply(false, nil)
+
 			continue
 		}
 
 		var payload struct{ Command string }
 		if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
 			_ = req.Reply(false, nil)
+
 			return
 		}
 
@@ -337,7 +344,8 @@ func TestSSHEncryptedKeyWithoutPassphrase(t *testing.T) {
 	}
 
 	cfg := SSHConfig{PrivateKey: string(pem.EncodeToMemory(block))}
-	if _, _, err := cfg.authMethods(); err == nil || !strings.Contains(err.Error(), "passphrase") {
+	if _, _, err := cfg.authMethods(t.Context()); err == nil ||
+		!strings.Contains(err.Error(), "passphrase") {
 		t.Fatalf("expected a passphrase error, got %v", err)
 	}
 }
@@ -468,6 +476,7 @@ func TestSSHConcurrentSessions(t *testing.T) {
 			res, err := runner.Run(context.Background(), fmt.Sprintf("echo %d", i), nil)
 			if err != nil {
 				errs <- err
+
 				return
 			}
 
@@ -569,12 +578,14 @@ func startFlakyFront(t *testing.T, target string, failures int) *flakyFront {
 			front.mu.Unlock()
 			if attempt <= failures {
 				_ = nc.Close()
+
 				continue
 			}
 
 			upstream, err := net.Dial("tcp", target)
 			if err != nil {
 				_ = nc.Close()
+
 				continue
 			}
 

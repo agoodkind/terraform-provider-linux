@@ -4,25 +4,65 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 )
 
+type packageManager string
+
+const (
+	pmApt    packageManager = "apt"
+	pmDnf    packageManager = "dnf"
+	pmYum    packageManager = "yum"
+	pmZypper packageManager = "zypper"
+	pmApk    packageManager = "apk"
+	pmPacman packageManager = "pacman"
+)
+
+var (
+	errUnsupportedPackageManager = errors.New("no supported package manager found")
+	errInvalidPackageName        = errors.New("invalid package name")
+	errInvalidPackageVersion     = errors.New("invalid package version")
+	errPacmanVersionUnsupported  = errors.New("pacman cannot install a given version of a package")
+)
+
 // PackageManagers lists the supported package managers, in the order they
 // are looked for.
-var PackageManagers = []string{"apt", "dnf", "yum", "zypper", "apk", "pacman"}
+var PackageManagers = []string{
+	string(pmApt),
+	string(pmDnf),
+	string(pmYum),
+	string(pmZypper),
+	string(pmApk),
+	string(pmPacman),
+}
 
 var (
 	packageName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+:@-]*$`)
 	packageVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+:~-]*$`)
 )
 
-// ValidPackageName reports whether name can be a package name.
+// ValidPackageName reports whether name matches the allowed package format.
+//
+// Package names start with an alphanumeric character and may include
+// letters, digits, dots, underscores, plus, colon, at-sign, and hyphens.
+//
+// Example result for "nginx":
+//
+//	true
 func ValidPackageName(name string) bool {
 	return packageName.MatchString(name)
 }
 
-// ValidPackageVersion reports whether version can be a package version.
+// ValidPackageVersion reports whether version matches the allowed format.
+//
+// Versions start with an alphanumeric character and allow standard Debian,
+// RPM, Alpine, and Arch version punctuation.
+//
+// Example result for "1.24.0-1":
+//
+//	true
 func ValidPackageVersion(version string) bool {
 	return packageVersion.MatchString(version)
 }
@@ -37,8 +77,14 @@ const detectPackageManager = `for pm in apt-get dnf yum zypper apk pacman; do
 done
 echo none`
 
-// PackageManager returns the package manager of the host, one of
+// PackageManager returns the detected package manager of the target host.
+//
+// Detection runs once per Client and caches one of the names in
 // PackageManagers.
+//
+// Example return value on Debian or Ubuntu:
+//
+//	"apt", nil
 func (c *Client) PackageManager(ctx context.Context) (string, error) {
 	c.packageManagerMu.Lock()
 	defer c.packageManagerMu.Unlock()
@@ -48,47 +94,64 @@ func (c *Client) PackageManager(ctx context.Context) (string, error) {
 
 	out, err := c.exec(ctx, detectPackageManager, nil)
 	if err != nil {
+		slog.WarnContext(ctx, "failed to detect package manager", "err", err)
+
 		return "", fmt.Errorf("detecting the package manager: %w", err)
 	}
 
-	pm := strings.TrimSpace(string(out))
-	if pm == "none" {
+	detected := strings.TrimSpace(string(out))
+	if detected == valueNone {
+		slog.WarnContext(ctx, "no supported package manager found")
+
 		return "", fmt.Errorf(
-			"no supported package manager found: expected one of %s",
+			"%w: expected one of %s",
+			errUnsupportedPackageManager,
 			strings.Join(PackageManagers, ", "),
 		)
 	}
 
-	c.packageManager = pm
+	c.packageManager = detected
 
-	return pm, nil
+	return detected, nil
 }
 
-// Package returns the installed version of a package, or an error
-// satisfying IsNotExist when it is not installed.
+// Package returns the installed version of name on the target host.
+//
+// When the package is not installed, Package returns an error satisfying
+// IsNotExist.
+//
+// Example return value for an installed package:
+//
+//	"1.24.0-1", nil
 func (c *Client) Package(ctx context.Context, name string) (string, error) {
 	if !ValidPackageName(name) {
-		return "", fmt.Errorf("invalid package name %q", name)
+		slog.WarnContext(ctx, "invalid package name", "name", name)
+
+		return "", fmt.Errorf("%w %q", errInvalidPackageName, name)
 	}
 
-	pm, err := c.PackageManager(ctx)
+	detected, err := c.PackageManager(ctx)
 	if err != nil {
 		return "", err
 	}
 
 	var query string
-	switch pm {
-	case "apt":
-		query = `out=$(dpkg-query -W -f='${Status}\t${Version}\n' "$n" 2>/dev/null) || exit 44
-printf '%s\n' "$out" | awk -F '\t' '$1 ~ / installed$/ { print $2; found = 1; exit } END { if (!found) exit 44 }'`
-	case "dnf", "yum", "zypper":
+	switch packageManager(detected) {
+	case pmApt:
+		query = `out=$(dpkg-query -W -f='${Status}\t${Version}\n' "$n" 2>/dev/null) || exit 44` +
+			"\n" +
+			`printf '%s\n' "$out" | awk -F '\t' '$1 ~ / installed$/ ` +
+			`{ print $2; found = 1; exit } END { if (!found) exit 44 }'`
+	case pmDnf, pmYum, pmZypper:
 		query = `rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$n" 2>/dev/null || exit 44`
-	case "apk":
+	case pmApk:
 		// The database format is the same for apk-tools 2 and 3.
-		query = `awk -v p="P:$n" '$0 == p { found = 1; next } found && /^V:/ { print substr($0, 3); exit } /^$/ { found = 0 }' /lib/apk/db/installed | grep . || exit 44`
-	case "pacman":
-		query = `out=$(pacman -Q "$n" 2>/dev/null) || exit 44
-printf '%s\n' "${out#* }"`
+		query = `awk -v p="P:$n" '$0 == p { found = 1; next } ` +
+			`found && /^V:/ { print substr($0, 3); exit } /^$/ { found = 0 }' ` +
+			`/lib/apk/db/installed | grep . || exit 44`
+	case pmPacman:
+		query = `out=$(pacman -Q "$n" 2>/dev/null) || exit 44` + "\n" +
+			`printf '%s\n' "${out#* }"`
 	}
 
 	out, err := c.exec(ctx, script("n="+q(name), query), nil)
@@ -101,26 +164,37 @@ printf '%s\n' "${out#* }"`
 	return version, nil
 }
 
-// InstallPackage installs a package, at version when it is set. Package
-// operations are serialized: package managers lock their database.
+// InstallPackage installs name on the target host, pinned when version is
+// set.
+//
+// Package mutations are serialized with an internal lock so concurrent
+// Terraform resources do not contend on the package manager database.
+//
+// Example arguments:
+//
+//	"nginx", "1.24.0-1"
 func (c *Client) InstallPackage(ctx context.Context, name, version string) error {
 	if !ValidPackageName(name) {
-		return fmt.Errorf("invalid package name %q", name)
+		slog.WarnContext(ctx, "invalid package name", "name", name)
+
+		return fmt.Errorf("%w %q", errInvalidPackageName, name)
 	}
 
 	if version != "" && !ValidPackageVersion(version) {
-		return fmt.Errorf("invalid package version %q", version)
+		slog.WarnContext(ctx, "invalid package version", "version", version)
+
+		return fmt.Errorf("%w %q", errInvalidPackageVersion, version)
 	}
 
-	pm, err := c.PackageManager(ctx)
+	detected, err := c.PackageManager(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.lock("packages")()
 
 	var cmd string
-	switch pm {
-	case "apt":
+	switch packageManager(detected) {
+	case pmApt:
 		spec, extra := name, ""
 		if version != "" {
 			spec, extra = name+"="+version, " --allow-downgrades"
@@ -128,33 +202,34 @@ func (c *Client) InstallPackage(ctx context.Context, name, version string) error
 
 		install := aptGet + extra + " install " + q(spec)
 		// A fresh host may not have package lists yet.
-		cmd = "export DEBIAN_FRONTEND=noninteractive\n" + install + " || { " + aptGet + " update && " + install + "; }"
-	case "dnf", "yum":
+		cmd = "export DEBIAN_FRONTEND=noninteractive\n" +
+			install + " || { " + aptGet + " update && " + install + "; }"
+	case pmDnf, pmYum:
 		spec := name
 		if version != "" {
 			spec = name + "-" + version
 		}
 
-		cmd = pm + " -y install " + q(spec)
+		cmd = detected + " -y install " + q(spec)
 		if version != "" {
-			cmd += " || " + pm + " -y downgrade " + q(spec)
+			cmd += " || " + detected + " -y downgrade " + q(spec)
 		}
-	case "zypper":
+	case pmZypper:
 		if version != "" {
 			cmd = "zypper --non-interactive install --oldpackage " + q(name+"="+version)
 		} else {
 			cmd = "zypper --non-interactive install " + q(name)
 		}
-	case "apk":
+	case pmApk:
 		spec := name
 		if version != "" {
 			spec = name + "=" + version
 		}
 
 		cmd = "apk add " + q(spec)
-	case "pacman":
+	case pmPacman:
 		if version != "" {
-			return errors.New("pacman cannot install a given version of a package")
+			return errPacmanVersionUnsupported
 		}
 
 		cmd = "pacman -S --noconfirm --needed " + q(name)
@@ -167,31 +242,41 @@ func (c *Client) InstallPackage(ctx context.Context, name, version string) error
 
 // aptGet runs apt-get without prompts, waiting for the dpkg lock and
 // keeping modified configuration files.
-const aptGet = "apt-get -q -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+const aptGet = "apt-get -q -y -o DPkg::Lock::Timeout=300 " +
+	"-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 
-// RemovePackage uninstalls a package.
+// RemovePackage uninstalls name from the target host.
+//
+// Package mutations are serialized with an internal lock to avoid database
+// lock contention.
+//
+// Example package name:
+//
+//	"nginx"
 func (c *Client) RemovePackage(ctx context.Context, name string) error {
 	if !ValidPackageName(name) {
-		return fmt.Errorf("invalid package name %q", name)
+		slog.WarnContext(ctx, "invalid package name", "name", name)
+
+		return fmt.Errorf("%w %q", errInvalidPackageName, name)
 	}
 
-	pm, err := c.PackageManager(ctx)
+	detected, err := c.PackageManager(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.lock("packages")()
 
 	var cmd string
-	switch pm {
-	case "apt":
+	switch packageManager(detected) {
+	case pmApt:
 		cmd = "export DEBIAN_FRONTEND=noninteractive\n" + aptGet + " remove " + q(name)
-	case "dnf", "yum":
-		cmd = pm + " -y remove " + q(name)
-	case "zypper":
+	case pmDnf, pmYum:
+		cmd = detected + " -y remove " + q(name)
+	case pmZypper:
 		cmd = "zypper --non-interactive remove " + q(name)
-	case "apk":
+	case pmApk:
 		cmd = "apk del " + q(name)
-	case "pacman":
+	case pmPacman:
 		cmd = "pacman -R --noconfirm " + q(name)
 	}
 

@@ -27,8 +27,8 @@ var (
 	_ resource.ResourceWithValidateConfig = (*archiveExtractResource)(nil)
 )
 
-// NewArchiveExtractResource returns the linux_archive_extract resource.
-func NewArchiveExtractResource() resource.Resource {
+// newArchiveExtractResource returns the linux_archive_extract resource.
+func newArchiveExtractResource() *archiveExtractResource {
 	return &archiveExtractResource{}
 }
 
@@ -60,14 +60,19 @@ func (r *archiveExtractResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Extracts an archive that is on the host, such as one fetched with `linux_download`, into a directory. " +
-			"Files already in the directory are replaced, even running programs. Destroying the resource removes the extracted files, and the directories they leave empty, but not the destination directory. " +
-			"Every change extracts the archive again. The archive is not watched: to extract a new version that has the same path, reference its digest in `triggers`. " +
-			"Needs `tar` on the host, with `gzip`, `bzip2` or `xz` for compressed archives, or `unzip` for zip archives.",
+		MarkdownDescription: "Extracts an archive that is on the host, such as one fetched with `linux_download`, into a " +
+			"directory. " +
+			"Files already in the directory are replaced, even running programs. Destroying the resource " +
+			"removes the extracted files, and the directories they leave empty, but not the destination " +
+			"directory. " +
+			"Every change extracts the archive again. The archive is not watched: to extract a new version " +
+			"that has the same path, reference its digest in `triggers`. " +
+			"Needs `tar` on the host, with `gzip`, `bzip2` or `xz` for compressed archives, or `unzip` for " +
+			"zip archives.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
-				MarkdownDescription: "Random identifier.",
+				MarkdownDescription: descRandomID,
 			},
 			"source": schema.StringAttribute{
 				Required:            true,
@@ -87,25 +92,30 @@ func (r *archiveExtractResource) Schema(
 					quoteAll(system.ArchiveFormats),
 					", ",
 				) +
-					". A `gz` file holds a single file, extracted under the name of the archive without `.gz`. Defaults to the format given by the extension of `source`.",
+					". A `gz` file holds a single file, extracted under the name of the archive without `.gz`. " +
+					"Defaults to the format given by the extension of `source`.",
 				Validators: []validator.String{
 					stringvalidator.OneOf(system.ArchiveFormats...),
 				},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"strip_components": schema.Int64Attribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             int64default.StaticInt64(0),
-				MarkdownDescription: "Number of leading directories to remove from the paths in the archive, like `tar --strip-components`: with `1`, `node_exporter-1.8.2.linux-amd64/node_exporter` is extracted as `node_exporter`. Defaults to `0`.",
-				Validators:          []validator.Int64{int64validator.AtLeast(0)},
-				PlanModifiers:       []planmodifier.Int64{int64planmodifier.RequiresReplace()},
+				Optional: true,
+				Computed: true,
+				Default:  int64default.StaticInt64(0),
+				MarkdownDescription: "Number of leading directories to remove from the paths in the archive, like `tar " +
+					"--strip-components`: with `1`, `node_exporter-1.8.2.linux-amd64/node_exporter` is extracted as " +
+					"`node_exporter`. Defaults to `0`.",
+				Validators:    []validator.Int64{int64validator.AtLeast(0)},
+				PlanModifiers: []planmodifier.Int64{int64planmodifier.RequiresReplace()},
 			},
-			"triggers": schema.MapAttribute{
-				Optional:            true,
-				ElementType:         types.StringType,
-				MarkdownDescription: "Arbitrary values that extract the archive again when they change, such as the `sha256` of the `linux_download` resource that fetched it.",
-				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
+			attrTriggers: schema.MapAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				MarkdownDescription: "Arbitrary values that extract the archive again " +
+					"when they change, such as the `sha256` of the " +
+					"`linux_download` resource that fetched it.",
+				PlanModifiers: []planmodifier.Map{mapplanmodifier.RequiresReplace()},
 			},
 			"files": schema.ListAttribute{
 				Computed:            true,
@@ -121,20 +131,20 @@ func (r *archiveExtractResource) ValidateConfig(
 	req resource.ValidateConfigRequest,
 	resp *resource.ValidateConfigResponse,
 ) {
-	var m archiveExtractModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
-	if resp.Diagnostics.HasError() || !m.Format.IsNull() || m.Source.IsNull() ||
-		m.Source.IsUnknown() {
+	var model archiveExtractModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() || !model.Format.IsNull() || model.Source.IsNull() ||
+		model.Source.IsUnknown() {
 		return
 	}
 
-	if _, ok := system.ArchiveFormat(m.Source.ValueString()); !ok {
+	if _, ok := system.ArchiveFormat(model.Source.ValueString()); !ok {
 		resp.Diagnostics.AddAttributeError(
 			path.Root("format"),
 			"Unknown archive format",
 			fmt.Sprintf(
 				"The format of %s cannot be told from its extension: set format to one of %s.",
-				m.Source.ValueString(),
+				model.Source.ValueString(),
 				strings.Join(system.ArchiveFormats, ", "),
 			),
 		)
@@ -164,13 +174,15 @@ func (r *archiveExtractResource) Create(
 		resp.Diagnostics.AddAttributeError(
 			path.Root("source"),
 			"Archive not found",
-			fmt.Sprintf("%s does not exist on the host.", src),
+			src+" does not exist on the host.",
 		)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot extract archive", err.Error())
+
 		return
 	}
 
@@ -201,6 +213,7 @@ func (r *archiveExtractResource) Read(
 	missing, err := r.client.MissingFiles(ctx, dest, files)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read extracted files", err.Error())
+
 		return
 	}
 
@@ -218,13 +231,13 @@ func (r *archiveExtractResource) Read(
 	}
 }
 
-// Update is only called when nothing changed: every attribute that can be
-// configured replaces the resource.
 func (r *archiveExtractResource) Update(
 	ctx context.Context,
 	req resource.UpdateRequest,
 	resp *resource.UpdateResponse,
 ) {
+	// Update is only called when nothing changed: every attribute that can be
+	// configured replaces the resource.
 	var plan, state archiveExtractModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)

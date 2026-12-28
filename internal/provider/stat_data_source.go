@@ -13,8 +13,8 @@ import (
 
 var _ datasource.DataSourceWithConfigure = (*statDataSource)(nil)
 
-// NewStatDataSource returns the linux_stat data source.
-func NewStatDataSource() datasource.DataSource {
+// newStatDataSource returns the linux_stat data source.
+func newStatDataSource() *statDataSource {
 	return &statDataSource{}
 }
 
@@ -51,11 +51,13 @@ func (d *statDataSource) Schema(
 	resp *datasource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Tells whether a path exists and what it is, like Ansible's `stat`: use it to test that a file or a directory exists. " +
+		MarkdownDescription: "Tells whether a path exists and what it is, like Ansible's " +
+			"`stat`: use it to test that a file or " +
+			"a directory exists. " +
 			"A missing path is not an error: `exists` is `false` and the other attributes are null.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true, MarkdownDescription: "The path."},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Absolute path.",
 				Validators:          []validator.String{pathValidator{}},
@@ -64,29 +66,29 @@ func (d *statDataSource) Schema(
 				Optional:            true,
 				MarkdownDescription: "Describe the target of a symbolic link rather than the link. Defaults to `false`.",
 			},
-			"exists": schema.BoolAttribute{
+			attrExists: schema.BoolAttribute{
 				Computed:            true,
 				MarkdownDescription: "Whether something exists at the path.",
 			},
-			"type": schema.StringAttribute{
+			attrType: schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "`file`, `directory`, `symlink` or `other`.",
 			},
-			"mode": schema.StringAttribute{
+			attrMode: schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Permissions, as four octal digits.",
 			},
-			"owner": schema.StringAttribute{
+			attrOwner: schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Owner name, or UID when it has none.",
 			},
-			"group": schema.StringAttribute{
+			attrGroup: schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Group name, or GID when it has none.",
 			},
-			"uid": schema.Int64Attribute{Computed: true, MarkdownDescription: "Owner ID."},
-			"gid": schema.Int64Attribute{Computed: true, MarkdownDescription: "Group ID."},
-			"size": schema.Int64Attribute{
+			attrUID: schema.Int64Attribute{Computed: true, MarkdownDescription: "Owner ID."},
+			attrGID: schema.Int64Attribute{Computed: true, MarkdownDescription: "Group ID."},
+			attrSize: schema.Int64Attribute{
 				Computed:            true,
 				MarkdownDescription: "Size in bytes.",
 			},
@@ -103,51 +105,59 @@ func (d *statDataSource) Read(
 	req datasource.ReadRequest,
 	resp *datasource.ReadResponse,
 ) {
-	var m statDataModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	var model statDataModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	p := m.Path.ValueString()
-	m.ID = m.Path
-	m.Type, m.Mode, m.Owner, m.Group, m.LinkTarget = types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull(), types.StringNull()
-	m.UID, m.GID, m.Size = types.Int64Null(), types.Int64Null(), types.Int64Null()
+	filePath := model.Path.ValueString()
+	model.ID = model.Path
+	model.Type = types.StringNull()
+	model.Mode = types.StringNull()
+	model.Owner = types.StringNull()
+	model.Group = types.StringNull()
+	model.LinkTarget = types.StringNull()
+	model.UID = types.Int64Null()
+	model.GID = types.Int64Null()
+	model.Size = types.Int64Null()
 
 	stat := d.client.Stat
-	if m.Follow.ValueBool() {
+	if model.Follow.ValueBool() {
 		stat = d.client.StatFollow
 	}
 
-	info, err := stat(ctx, p)
+	info, err := stat(ctx, filePath)
 	switch {
 	case system.IsNotExist(err):
-		m.Exists = types.BoolValue(false)
-		resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
+		model.Exists = types.BoolValue(false)
+		resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 
 		return
 	case err != nil:
 		resp.Diagnostics.AddError("Cannot stat path", err.Error())
+
 		return
 	}
 
-	m.Exists = types.BoolValue(true)
-	m.Type = types.StringValue(string(info.Type))
-	m.Mode = types.StringValue(info.Mode)
-	m.Owner = types.StringValue(info.Owner)
-	m.Group = types.StringValue(info.Group)
-	m.UID = int64Value(info.UID)
-	m.GID = int64Value(info.GID)
-	m.Size = types.Int64Value(info.Size)
+	model.Exists = types.BoolValue(true)
+	model.Type = types.StringValue(string(info.Type))
+	model.Mode = types.StringValue(info.Mode)
+	model.Owner = types.StringValue(info.Owner)
+	model.Group = types.StringValue(info.Group)
+	model.UID = int64Value(info.UID)
+	model.GID = int64Value(info.GID)
+	model.Size = types.Int64Value(info.Size)
 	if info.Type == system.TypeSymlink {
-		target, err := d.client.Readlink(ctx, p)
+		target, err := d.client.Readlink(ctx, filePath)
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot read link", err.Error())
+
 			return
 		}
 
-		m.LinkTarget = types.StringValue(target)
+		model.LinkTarget = types.StringValue(target)
 	}
 
-	resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }

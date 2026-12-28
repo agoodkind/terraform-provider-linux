@@ -8,6 +8,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	dsschema "github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -33,8 +35,8 @@ var accountNameValidator = stringvalidator.RegexMatches(
 	"must be a user or group name",
 )
 
-// NewUserResource returns the linux_user resource.
-func NewUserResource() resource.Resource {
+// newUserResource returns the linux_user resource.
+func newUserResource() *userResource {
 	return &userResource{}
 }
 
@@ -64,40 +66,40 @@ func (m *userModel) options(
 	prior *userModel,
 	diags *diag.Diagnostics,
 ) system.UserOptions {
-	var p userModel
+	var prev userModel
 	isNew := prior == nil
 	if !isNew {
-		p = *prior
+		prev = *prior
 	}
 
-	var o system.UserOptions
-	if isNew || !m.UID.Equal(p.UID) {
-		o.UID = knownInt64(m.UID)
+	var opts system.UserOptions
+	if isNew || !m.UID.Equal(prev.UID) {
+		opts.UID = knownInt64(m.UID)
 	}
 
-	if isNew || !m.Group.Equal(p.Group) {
-		o.Group = knownString(m.Group)
+	if isNew || !m.Group.Equal(prev.Group) {
+		opts.Group = knownString(m.Group)
 	}
 
-	if isNew || !m.Comment.Equal(p.Comment) {
-		o.Comment = knownString(m.Comment)
+	if isNew || !m.Comment.Equal(prev.Comment) {
+		opts.Comment = knownString(m.Comment)
 	}
 
-	if isNew || !m.Home.Equal(p.Home) {
-		o.Home = knownString(m.Home)
+	if isNew || !m.Home.Equal(prev.Home) {
+		opts.Home = knownString(m.Home)
 	}
 
-	if isNew || !m.Shell.Equal(p.Shell) {
-		o.Shell = knownString(m.Shell)
+	if isNew || !m.Shell.Equal(prev.Shell) {
+		opts.Shell = knownString(m.Shell)
 	}
 
-	if !m.Groups.IsNull() && !m.Groups.IsUnknown() && (isNew || !m.Groups.Equal(p.Groups)) {
-		o.SetGroups = true
-		diags.Append(m.Groups.ElementsAs(ctx, &o.Groups, false)...)
-		slices.Sort(o.Groups)
+	if !m.Groups.IsNull() && !m.Groups.IsUnknown() && (isNew || !m.Groups.Equal(prev.Groups)) {
+		opts.SetGroups = true
+		diags.Append(m.Groups.ElementsAs(ctx, &opts.Groups, false)...)
+		slices.Sort(opts.Groups)
 	}
 
-	return o
+	return opts
 }
 
 func (r *userResource) Metadata(
@@ -123,21 +125,24 @@ func (r *userResource) Schema(
 		}
 	}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Manages a user account with `useradd`, `usermod` and `userdel` (on Alpine, install the `shadow` package). " +
-			"An existing account is adopted. Destroying the resource deletes the account only if this resource created it.",
+		MarkdownDescription: "Manages a user account with `useradd`, `usermod` and " +
+			"`userdel` (on Alpine, install the `shadow` " +
+			"package). " +
+			"An existing account is adopted. Destroying the resource deletes the account only if this " +
+			"resource created it.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
-				MarkdownDescription: "Name of the user.",
+				MarkdownDescription: descUserName,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"name": schema.StringAttribute{
+			attrName: schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "Name of the user.",
+				MarkdownDescription: descUserName,
 				Validators:          []validator.String{accountNameValidator},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"uid": schema.Int64Attribute{
+			attrUID: schema.Int64Attribute{
 				Optional:            true,
 				Computed:            true,
 				MarkdownDescription: "User ID. Defaults to the next free one.",
@@ -145,7 +150,8 @@ func (r *userResource) Schema(
 				PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			},
 			"group": computedString(
-				"Primary group, which must exist. Defaults to the system default, usually a group named after the user.",
+				"Primary group, which must exist. Defaults to the system default, usually a group named after " +
+					"the user.",
 			),
 			"comment": computedString("Comment (GECOS field), usually the full name."),
 			"home": computedString(
@@ -153,9 +159,11 @@ func (r *userResource) Schema(
 			),
 			"shell": computedString("Login shell."),
 			"groups": schema.SetAttribute{
-				Optional:            true,
-				ElementType:         types.StringType,
-				MarkdownDescription: "Supplementary groups, which must exist. When set, the user belongs to these groups only. Leave unset to not manage them.",
+				Optional:    true,
+				ElementType: types.StringType,
+				MarkdownDescription: "Supplementary groups, which must exist. When set, " +
+					"the user belongs to these groups only. Leave " +
+					"unset to not manage them.",
 				Validators: []validator.Set{
 					setvalidator.ValueStringsAre(accountNameValidator),
 				},
@@ -176,7 +184,9 @@ func (r *userResource) Schema(
 			"password_hash": schema.StringAttribute{
 				Optional:  true,
 				Sensitive: true,
-				MarkdownDescription: "Password, hashed for `/etc/shadow`, such as the output of `openssl passwd -6`. It is sent on standard input. " +
+				MarkdownDescription: "Password, hashed for `/etc/shadow`, such as the " +
+					"output of `openssl passwd -6`. It is sent on " +
+					"standard input. " +
 					"Changes made outside of Terraform are not detected.",
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(
@@ -235,6 +245,7 @@ func (r *userResource) Create(
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot create user", err.Error())
+
 		return
 	}
 
@@ -256,11 +267,12 @@ func (r *userResource) Read(
 
 	if !r.refresh(ctx, &state, &resp.Diagnostics) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	state.ID = state.Name
-	for _, d := range []struct {
+	for _, item := range []struct {
 		value *types.Bool
 		def   bool
 	}{
@@ -268,8 +280,8 @@ func (r *userResource) Read(
 		{&state.CreateHome, true},
 		{&state.RemoveHome, false},
 	} {
-		if d.value.IsNull() {
-			*d.value = types.BoolValue(d.def)
+		if item.value.IsNull() {
+			*item.value = types.BoolValue(item.def)
 		}
 	}
 
@@ -301,6 +313,7 @@ func (r *userResource) Update(
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot update user", err.Error())
+
 		return
 	}
 
@@ -335,31 +348,36 @@ func (r *userResource) ImportState(
 	resp *resource.ImportStateResponse,
 ) {
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attrName), req.ID)...)
 }
 
 // refresh stores the actual settings of the account. It returns false when
 // the account does not exist.
-func (r *userResource) refresh(ctx context.Context, m *userModel, diags *diag.Diagnostics) bool {
-	user, err := r.client.User(ctx, m.Name.ValueString())
+func (r *userResource) refresh(
+	ctx context.Context,
+	model *userModel,
+	diags *diag.Diagnostics,
+) bool {
+	user, err := r.client.User(ctx, model.Name.ValueString())
 	if system.IsNotExist(err) {
 		return false
 	}
 
 	if err != nil {
 		diags.AddError("Cannot read user", err.Error())
+
 		return true
 	}
 
-	m.UID = int64Value(user.UID)
-	m.Group = types.StringValue(user.Group)
-	m.Comment = types.StringValue(user.Comment)
-	m.Home = types.StringValue(user.Home)
-	m.Shell = types.StringValue(user.Shell)
-	if !m.Groups.IsNull() {
+	model.UID = int64Value(user.UID)
+	model.Group = types.StringValue(user.Group)
+	model.Comment = types.StringValue(user.Comment)
+	model.Home = types.StringValue(user.Home)
+	model.Shell = types.StringValue(user.Shell)
+	if !model.Groups.IsNull() {
 		groups, d := types.SetValueFrom(ctx, types.StringType, user.Groups)
 		diags.Append(d...)
-		m.Groups = groups
+		model.Groups = groups
 	}
 
 	return true
@@ -370,4 +388,133 @@ func (r *userResource) mustRefresh(ctx context.Context, m *userModel, diags *dia
 	if !r.refresh(ctx, m, diags) {
 		diags.AddError("Cannot read user", "The user "+m.Name.ValueString()+" does not exist.")
 	}
+}
+
+var _ datasource.DataSourceWithConfigure = (*userDataSource)(nil)
+
+// newUserDataSource returns the linux_user data source.
+func newUserDataSource() *userDataSource {
+	return &userDataSource{}
+}
+
+type userDataSource struct {
+	dataSourceBase
+}
+
+type userDataModel struct {
+	ID      types.String `tfsdk:"id"`
+	Name    types.String `tfsdk:"name"`
+	Exists  types.Bool   `tfsdk:"exists"`
+	UID     types.Int64  `tfsdk:"uid"`
+	GID     types.Int64  `tfsdk:"gid"`
+	Group   types.String `tfsdk:"group"`
+	Groups  types.Set    `tfsdk:"groups"`
+	Comment types.String `tfsdk:"comment"`
+	Home    types.String `tfsdk:"home"`
+	Shell   types.String `tfsdk:"shell"`
+}
+
+func (d *userDataSource) Metadata(
+	_ context.Context,
+	req datasource.MetadataRequest,
+	resp *datasource.MetadataResponse,
+) {
+	resp.TypeName = req.ProviderTypeName + "_user"
+}
+
+func (d *userDataSource) Schema(
+	_ context.Context,
+	_ datasource.SchemaRequest,
+	resp *datasource.SchemaResponse,
+) {
+	resp.Schema = dsschema.Schema{
+		MarkdownDescription: "Reads a user account, like `getent passwd`. A missing account is not an error: `exists` is " +
+			"`false` and the other attributes are null.",
+		Attributes: map[string]dsschema.Attribute{
+			"id": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: descUserName,
+			},
+			attrName: dsschema.StringAttribute{
+				Required:            true,
+				MarkdownDescription: descUserName,
+				Validators:          []validator.String{accountNameValidator},
+			},
+			attrExists: dsschema.BoolAttribute{
+				Computed:            true,
+				MarkdownDescription: "Whether the account exists.",
+			},
+			attrUID: dsschema.Int64Attribute{Computed: true, MarkdownDescription: "User ID."},
+			attrGID: dsschema.Int64Attribute{
+				Computed:            true,
+				MarkdownDescription: "ID of the primary group.",
+			},
+			attrGroup: dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Primary group.",
+			},
+			"groups": dsschema.SetAttribute{
+				Computed:            true,
+				ElementType:         types.StringType,
+				MarkdownDescription: "Supplementary groups.",
+			},
+			"comment": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Comment (GECOS field).",
+			},
+			"home": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Home directory.",
+			},
+			"shell": dsschema.StringAttribute{
+				Computed:            true,
+				MarkdownDescription: "Login shell.",
+			},
+		},
+	}
+}
+
+func (d *userDataSource) Read(
+	ctx context.Context,
+	req datasource.ReadRequest,
+	resp *datasource.ReadResponse,
+) {
+	var model userDataModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	user, err := d.client.User(ctx, model.Name.ValueString())
+	if err != nil && !system.IsNotExist(err) {
+		resp.Diagnostics.AddError("Cannot read user", err.Error())
+
+		return
+	}
+
+	model.ID = model.Name
+	model.Exists = types.BoolValue(err == nil)
+	if err != nil {
+		model.UID = types.Int64Null()
+		model.GID = types.Int64Null()
+		model.Group = types.StringNull()
+		model.Comment = types.StringNull()
+		model.Home = types.StringNull()
+		model.Shell = types.StringNull()
+		model.Groups = types.SetNull(types.StringType)
+		resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
+
+		return
+	}
+
+	model.UID = int64Value(user.UID)
+	model.GID = int64Value(user.GID)
+	model.Group = types.StringValue(user.Group)
+	model.Comment = types.StringValue(user.Comment)
+	model.Home = types.StringValue(user.Home)
+	model.Shell = types.StringValue(user.Shell)
+	groups, diags := types.SetValueFrom(ctx, types.StringType, user.Groups)
+	resp.Diagnostics.Append(diags...)
+	model.Groups = groups
+	resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 }

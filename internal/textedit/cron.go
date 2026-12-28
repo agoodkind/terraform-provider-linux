@@ -1,13 +1,20 @@
 package textedit
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
 // cronMarker precedes each job managed by the provider, the way Ansible
 // tags its jobs with "#Ansible: <name>".
-const cronMarker = "# Terraform: "
+const (
+	cronMarker         = "# Terraform: "
+	cronScheduleFields = 5
+)
+
+var errInvalidSchedule = errors.New("invalid schedule")
 
 // CronJob is a crontab entry.
 type CronJob struct {
@@ -20,20 +27,32 @@ type CronJob struct {
 	Disabled bool
 }
 
-// ParseSchedule checks a schedule and returns it with single spaces.
+// ParseSchedule validates a cron schedule and normalizes its spacing.
+//
+// A valid schedule has either a single @nickname or five space-separated
+// time fields without leading @ or # characters.
+//
+// Example input and output:
+//
+//	"0   2 * * *" -> "0 2 * * *"
 func ParseSchedule(schedule string) (string, error) {
 	fields := strings.Fields(schedule)
 	switch {
 	case len(fields) == 1 && strings.HasPrefix(fields[0], "@"):
-	case len(fields) == 5:
-		for _, f := range fields {
-			if strings.HasPrefix(f, "@") || strings.HasPrefix(f, "#") {
-				return "", fmt.Errorf("invalid schedule %q", schedule)
+	case len(fields) == cronScheduleFields:
+		for _, field := range fields {
+			if strings.HasPrefix(field, "@") || strings.HasPrefix(field, "#") {
+				slog.Warn("invalid cron schedule field", "schedule", schedule, "field", field)
+
+				return "", fmt.Errorf("%w %q", errInvalidSchedule, schedule)
 			}
 		}
 	default:
+		slog.Warn("invalid cron schedule format", "schedule", schedule)
+
 		return "", fmt.Errorf(
-			"invalid schedule %q: expected five fields, such as \"*/5 * * * *\", or a nickname such as \"@daily\"",
+			"%w %q: expected five fields, such as \"*/5 * * * *\", or a nickname such as \"@daily\"",
+			errInvalidSchedule,
 			schedule,
 		)
 	}
@@ -41,47 +60,59 @@ func ParseSchedule(schedule string) (string, error) {
 	return strings.Join(fields, " "), nil
 }
 
-// find returns the indexes of the marker and job lines of name, or -1.
-func findCronJob(l lines, name string) (int, int) {
-	marker := l.index(cronMarker + name)
-	if marker < 0 || marker+1 >= len(l.items) {
+// findCronJob returns the indexes of the marker and job lines of name, or -1.
+func findCronJob(doc *lines, name string) (int, int) {
+	marker := doc.index(cronMarker + name)
+	if marker < 0 || marker+1 >= len(doc.items) {
 		return -1, -1
 	}
 
 	return marker, marker + 1
 }
 
-// FindCronJob returns the job called name in crontab, and whether it is
-// there.
+// FindCronJob returns the crontab entry tagged with name and whether it
+// exists.
+//
+// Each managed entry has a "# Terraform: <name>" marker line followed by
+// the schedule and command line, optionally commented out when disabled.
+//
+// Example crontab:
+//
+//	# Terraform: backup
+//	0 2 * * * /usr/local/bin/backup.sh
+//
+// Result for "backup":
+//
+//	CronJob{Name: "backup", Schedule: "0 2 * * *", Command: "/usr/local/bin/backup.sh"}, true
 func FindCronJob(crontab, name string) (CronJob, bool) {
-	l := split(crontab)
-	_, i := findCronJob(l, name)
-	if i < 0 {
+	doc := split(crontab)
+	_, idx := findCronJob(doc, name)
+	if idx < 0 {
 		return CronJob{}, false
 	}
 
 	job := CronJob{Name: name}
-	line := l.items[i]
+	line := doc.items[idx]
 	if strings.HasPrefix(line, "#") {
 		job.Disabled = true
 		line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
 	}
 
-	n := 5
+	fieldCount := cronScheduleFields
 	if strings.HasPrefix(line, "@") {
-		n = 1
+		fieldCount = 1
 	}
 
 	fields := strings.Fields(line)
-	if len(fields) <= n {
+	if len(fields) <= fieldCount {
 		return CronJob{}, false
 	}
 
-	job.Schedule = strings.Join(fields[:n], " ")
+	job.Schedule = strings.Join(fields[:fieldCount], " ")
 	// The command keeps its own spacing: drop the schedule fields only.
 	rest := line
 
-	for range n {
+	for range fieldCount {
 		rest = strings.TrimLeft(rest, " \t")
 		rest = rest[strings.IndexAny(rest, " \t"):]
 	}
@@ -100,28 +131,43 @@ func (j CronJob) line() string {
 	return line
 }
 
-// SetCronJob returns crontab with the job added or replaced.
+// SetCronJob returns crontab with job added or updated in place.
+//
+// When a job with job.Name already exists, its command line is replaced.
+// Otherwise the marker and command line are appended.
+//
+// Example output lines:
+//
+//	# Terraform: backup
+//	0 2 * * * /usr/local/bin/backup.sh
 func SetCronJob(crontab string, job CronJob) string {
-	l := split(crontab)
-	if _, i := findCronJob(l, job.Name); i >= 0 {
-		l.items[i] = job.line()
-		return l.String()
+	doc := split(crontab)
+	if _, idx := findCronJob(doc, job.Name); idx >= 0 {
+		doc.items[idx] = job.line()
+
+		return doc.String()
 	}
 
-	l.insert(len(l.items), cronMarker+job.Name, job.line())
+	doc.insert(len(doc.items), cronMarker+job.Name, job.line())
 
-	return l.String()
+	return doc.String()
 }
 
-// RemoveCronJob returns crontab without the job called name.
+// RemoveCronJob returns crontab without the marker and line for name.
+//
+// When no entry with name exists, crontab is returned unchanged.
+//
+// Example input and output for removing "backup":
+//
+//	"# Terraform: backup\n0 2 * * * /bin/true\n" -> ""
 func RemoveCronJob(crontab, name string) string {
-	l := split(crontab)
-	marker, i := findCronJob(l, name)
+	doc := split(crontab)
+	marker, idx := findCronJob(doc, name)
 	if marker < 0 {
 		return crontab
 	}
 
-	l.items = append(l.items[:marker], l.items[i+1:]...)
+	doc.items = append(doc.items[:marker], doc.items[idx+1:]...)
 
-	return l.String()
+	return doc.String()
 }

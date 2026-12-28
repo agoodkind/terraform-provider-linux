@@ -68,7 +68,7 @@ func testAccPreCheckRoot(t *testing.T) {
 // testClient returns a client for the target the acceptance tests use.
 func testClient(t *testing.T) *system.Client {
 	t.Helper()
-	runner, diags := newRunner(
+	client, diags := newClient(
 		context.Background(),
 		providerModel{
 			Mode:         types.StringNull(),
@@ -81,9 +81,7 @@ func testClient(t *testing.T) *system.Client {
 		t.Fatalf("configuring test client: %v", diags)
 	}
 
-	t.Cleanup(func() { _ = runner.Close() })
-
-	return system.New(runner)
+	return client
 }
 
 // testPath returns a unique path under /tmp on the target.
@@ -198,13 +196,13 @@ func TestNewRunner(t *testing.T) {
 		"local by default",
 		func(t *testing.T) {
 			clearLinuxEnv(t)
-			runner, diags := newRunner(ctx, null)
+			client, diags := newClient(ctx, null)
 			if diags.HasError() {
 				t.Fatal(diags)
 			}
 
-			if _, ok := runner.(*transport.Local); !ok {
-				t.Fatalf("got %T", runner)
+			if got := client.String(); got != "local" {
+				t.Fatalf("got %s, want local", got)
 			}
 		},
 	)
@@ -218,12 +216,12 @@ func TestNewRunner(t *testing.T) {
 			t.Setenv("LINUX_SSH_USER", "deploy")
 			t.Setenv("LINUX_SSH_PASSWORD", "pw")
 			t.Setenv("LINUX_SUDO", "true")
-			runner, diags := newRunner(ctx, null)
+			client, diags := newClient(ctx, null)
 			if diags.HasError() {
 				t.Fatal(diags)
 			}
 
-			if got, want := runner.String(), "ssh://deploy@203.0.113.7:2222 (sudo)"; got != want {
+			if got, want := client.String(), "ssh://deploy@203.0.113.7:2222 (sudo)"; got != want {
 				t.Fatalf("got %s, want %s", got, want)
 			}
 		},
@@ -235,7 +233,7 @@ func TestNewRunner(t *testing.T) {
 			clearLinuxEnv(t)
 			cfg := null
 			cfg.Mode = types.StringValue(modeSSH)
-			if _, diags := newRunner(ctx, cfg); !diags.HasError() {
+			if _, diags := newClient(ctx, cfg); !diags.HasError() {
 				t.Fatal("expected an error")
 			}
 		},
@@ -246,7 +244,7 @@ func TestNewRunner(t *testing.T) {
 		func(t *testing.T) {
 			clearLinuxEnv(t)
 			t.Setenv("LINUX_SUDO", "maybe")
-			if _, diags := newRunner(ctx, null); !diags.HasError() {
+			if _, diags := newClient(ctx, null); !diags.HasError() {
 				t.Fatal("expected an error")
 			}
 		},

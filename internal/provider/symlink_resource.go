@@ -22,8 +22,8 @@ var (
 	_ resource.ResourceWithImportState = (*symlinkResource)(nil)
 )
 
-// NewSymlinkResource returns the linux_symlink resource.
-func NewSymlinkResource() resource.Resource {
+// newSymlinkResource returns the linux_symlink resource.
+func newSymlinkResource() *symlinkResource {
 	return &symlinkResource{}
 }
 
@@ -59,18 +59,20 @@ func (r *symlinkResource) Schema(
 				MarkdownDescription: "Path of the link.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Absolute path of the link.",
 				Validators:          []validator.String{pathValidator{}},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"target": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Path the link points to, absolute or relative to the directory of the link. It does not need to exist.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+				Required: true,
+				MarkdownDescription: "Path the link points to, absolute or relative to " +
+					"the directory of the link. It does not need " +
+					"to exist.",
+				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
-			"create_parents": schema.BoolAttribute{
+			attrCreateParents: schema.BoolAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(true),
@@ -98,6 +100,7 @@ func (r *symlinkResource) Create(
 		plan.CreateParents.ValueBool(),
 	); err != nil {
 		resp.Diagnostics.AddError("Cannot create link", err.Error())
+
 		return
 	}
 
@@ -116,31 +119,34 @@ func (r *symlinkResource) Read(
 		return
 	}
 
-	p := state.Path.ValueString()
-	info, err := r.client.Stat(ctx, p)
+	linkPath := state.Path.ValueString()
+	info, err := r.client.Stat(ctx, linkPath)
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read link", err.Error())
+
 		return
 	}
 
 	if info.Type != system.TypeSymlink {
 		resp.Diagnostics.AddWarning(
 			"Not a symbolic link",
-			fmt.Sprintf("%s is a %s, it will be replaced by a link.", p, info.Type),
+			fmt.Sprintf("%s is a %s, it will be replaced by a link.", linkPath, info.Type),
 		)
 		resp.State.RemoveResource(ctx)
 
 		return
 	}
 
-	target, err := r.client.Readlink(ctx, p)
+	target, err := r.client.Readlink(ctx, linkPath)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read link", err.Error())
+
 		return
 	}
 
@@ -171,6 +177,7 @@ func (r *symlinkResource) Update(
 		plan.CreateParents.ValueBool(),
 	); err != nil {
 		resp.Diagnostics.AddError("Cannot update link", err.Error())
+
 		return
 	}
 
@@ -188,15 +195,15 @@ func (r *symlinkResource) Delete(
 		return
 	}
 
-	p := state.Path.ValueString()
+	linkPath := state.Path.ValueString()
 	// Only delete what is still a link.
-	info, err := r.client.Stat(ctx, p)
+	info, err := r.client.Stat(ctx, linkPath)
 	if system.IsNotExist(err) || (err == nil && info.Type != system.TypeSymlink) {
 		return
 	}
 
 	if err == nil {
-		err = r.client.Remove(ctx, p)
+		err = r.client.Remove(ctx, linkPath)
 	}
 
 	if err != nil {
@@ -214,9 +221,10 @@ func (r *symlinkResource) ImportState(
 			"Invalid import ID",
 			fmt.Sprintf("The ID must be the path of the link: %q %s.", req.ID, err),
 		)
+
 		return
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("path"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attrPath), req.ID)...)
 }

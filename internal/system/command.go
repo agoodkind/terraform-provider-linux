@@ -2,7 +2,9 @@ package system
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"regexp"
 	"slices"
@@ -10,6 +12,8 @@ import (
 
 	"github.com/labbs/terraform-provider-linux/internal/transport"
 )
+
+var errInvalidEnvName = errors.New("invalid environment variable name")
 
 // Command is a user-provided shell script.
 type Command struct {
@@ -22,7 +26,14 @@ type Command struct {
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// ValidEnvName reports whether name can be exported by a shell.
+// ValidEnvName reports whether name is a valid POSIX shell variable name.
+//
+// Names must start with an ASCII letter or underscore and contain only
+// ASCII letters, digits, and underscores.
+//
+// Example result for "APP_ENV":
+//
+//	true
 func ValidEnvName(name string) bool {
 	return envName.MatchString(name)
 }
@@ -35,24 +46,32 @@ exec </dev/null
 eval "unset __terraform_script
 $__terraform_script"`
 
-// RunCommand runs cmd with /bin/sh. A non-zero exit status is reported as a
-// *transport.ExitError, along with the result.
+// RunCommand executes cmd with /bin/sh using its environment and directory.
+//
+// A non-zero exit status returns a wrapped *transport.ExitError alongside
+// the captured Result.
+//
+// Example input Command:
+//
+//	Command{Script: "pwd", Dir: "/tmp"}
 func (c *Client) RunCommand(ctx context.Context, cmd Command) (*transport.Result, error) {
-	var b strings.Builder
+	var buf strings.Builder
 
 	for _, name := range slices.Sorted(maps.Keys(cmd.Env)) {
 		if !ValidEnvName(name) {
-			return nil, fmt.Errorf("invalid environment variable name %q", name)
+			slog.WarnContext(ctx, "invalid environment variable name", "name", name)
+
+			return nil, fmt.Errorf("%w %q", errInvalidEnvName, name)
 		}
 
-		fmt.Fprintf(&b, "%s=%s; export %s\n", name, q(cmd.Env[name]), name)
+		fmt.Fprintf(&buf, "%s=%s; export %s\n", name, q(cmd.Env[name]), name)
 	}
 
 	if cmd.Dir != "" {
-		fmt.Fprintf(&b, "cd -- %s || exit\n", q(cmd.Dir))
+		fmt.Fprintf(&buf, "cd -- %s || exit\n", q(cmd.Dir))
 	}
 
-	b.WriteString(cmd.Script)
+	buf.WriteString(cmd.Script)
 
-	return c.Run(ctx, commandWrapper, strings.NewReader(b.String()))
+	return c.Run(ctx, commandWrapper, strings.NewReader(buf.String()))
 }

@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -22,8 +23,8 @@ var (
 	_ resource.ResourceWithValidateConfig = (*patchResource)(nil)
 )
 
-// NewPatchResource returns the linux_patch resource.
-func NewPatchResource() resource.Resource {
+// newPatchResource returns the linux_patch resource.
+func newPatchResource() *patchResource {
 	return &patchResource{}
 }
 
@@ -54,14 +55,15 @@ func (r *patchResource) Schema(
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Applies a unified diff to an existing file, and reverts it on destroy. " +
 			"The diff is applied by the provider, so the host does not need `patch`. Hunks must match exactly, " +
-			"but may have moved, as with `patch`. When the file no longer contains the change, Terraform plans to apply it again.",
+			"but may have moved, as with `patch`. When the file no longer contains the change, Terraform " +
+			"plans to apply it again.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Path of the file and digest of the diff.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Absolute path of the file to patch. File names in the diff headers are ignored.",
 				Validators:          []validator.String{pathValidator{}},
@@ -109,9 +111,10 @@ func (r *patchResource) Create(
 		return
 	}
 
-	p, err := patch.Parse(plan.Patch.ValueString())
+	parsed, err := patch.Parse(plan.Patch.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("patch"), "Invalid patch", err.Error())
+
 		return
 	}
 
@@ -121,23 +124,29 @@ func (r *patchResource) Create(
 		file,
 		nil,
 		func(content []byte) ([]byte, error) {
-			switch patch.Check(string(content), p) {
+			switch patch.Check(string(content), parsed) {
 			case patch.Applied:
 				return content, nil
 			case patch.Applicable:
-				patched, err := patch.Apply(string(content), p, false)
+				patched, err := patch.Apply(string(content), parsed, false)
+
 				return []byte(patched), err
-			default:
-				_, err := patch.Apply(string(content), p, false)
+			case patch.Conflict:
+				_, err := patch.Apply(string(content), parsed, false)
+				slog.WarnContext(ctx, "patch conflict", "file", file, "err", err)
+
 				return nil, fmt.Errorf(
 					"the patch can neither be applied nor is it already applied: %w",
 					err,
 				)
 			}
+
+			return content, nil
 		},
 	)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot apply patch", err.Error())
+
 		return
 	}
 
@@ -156,25 +165,29 @@ func (r *patchResource) Read(
 		return
 	}
 
-	p, err := patch.Parse(state.Patch.ValueString())
+	parsed, err := patch.Parse(state.Patch.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid patch in state", err.Error())
+
 		return
 	}
 
 	content, err := r.client.ReadFile(ctx, state.Path.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read patched file", err.Error())
+
 		return
 	}
 
-	if patch.Check(string(content), p) != patch.Applied {
+	if patch.Check(string(content), parsed) != patch.Applied {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
@@ -203,9 +216,10 @@ func (r *patchResource) Delete(
 		return
 	}
 
-	p, err := patch.Parse(state.Patch.ValueString())
+	parsed, err := patch.Parse(state.Patch.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid patch in state", err.Error())
+
 		return
 	}
 
@@ -216,12 +230,12 @@ func (r *patchResource) Delete(
 		file,
 		nil,
 		func(content []byte) ([]byte, error) {
-			if patch.Check(string(content), p) != patch.Applied {
+			if patch.Check(string(content), parsed) != patch.Applied {
 				return content, nil
 			}
 
 			reverted = true
-			original, err := patch.Apply(string(content), p, true)
+			original, err := patch.Apply(string(content), parsed, true)
 
 			return []byte(original), err
 		},
@@ -233,7 +247,7 @@ func (r *patchResource) Delete(
 	case !reverted:
 		resp.Diagnostics.AddWarning(
 			"Patch not reverted",
-			fmt.Sprintf("%s no longer contains the patch, it was left untouched.", file),
+			file+" no longer contains the patch, it was left untouched.",
 		)
 	}
 }

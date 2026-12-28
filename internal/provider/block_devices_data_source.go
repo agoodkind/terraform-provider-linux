@@ -22,8 +22,8 @@ const (
 	diskPollInterval       = 5 * time.Second
 )
 
-// NewBlockDevicesDataSource returns the linux_block_devices data source.
-func NewBlockDevicesDataSource() datasource.DataSource {
+// newBlockDevicesDataSource returns the linux_block_devices data source.
+func newBlockDevicesDataSource() *blockDevicesDataSource {
 	return &blockDevicesDataSource{}
 }
 
@@ -74,13 +74,18 @@ func (d *blockDevicesDataSource) Schema(
 		return schema.StringAttribute{Computed: true, MarkdownDescription: description}
 	}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Lists the disks, partitions and other block devices of the host, as `lsblk` reports them. Device names such as `/dev/sdb` depend on the order disks were found: select disks by `serial`, `wwn` or size, or as the disk that is not `root_disk`.",
+		MarkdownDescription: "Lists the disks, partitions and other block devices of the " +
+			"host, as `lsblk` reports them. Device " +
+			"names such as `/dev/sdb` depend on the order disks were found: select disks by `serial`, `wwn` " +
+			"or size, or as the disk that is not `root_disk`.",
 		Attributes: map[string]schema.Attribute{
 			"id": str("Always `block_devices`."),
 			"wait_for_disks": schema.Int64Attribute{
-				Optional:            true,
-				MarkdownDescription: "Wait until the host has at least this many disks, for instance for a volume attached after the host started.",
-				Validators:          []validator.Int64{int64validator.AtLeast(1)},
+				Optional: true,
+				MarkdownDescription: "Wait until the host has at least this many disks, " +
+					"for instance for a volume attached after the " +
+					"host started.",
+				Validators: []validator.Int64{int64validator.AtLeast(1)},
 			},
 			"wait_timeout": schema.StringAttribute{
 				Optional: true,
@@ -91,7 +96,8 @@ func (d *blockDevicesDataSource) Schema(
 				Validators: []validator.String{durationValidator{}},
 			},
 			"root_disk": str(
-				"Disk holding the root file system, such as `/dev/sda`, through partitions, LVM or RAID. Empty when it cannot be told, for instance in a container.",
+				"Disk holding the root file system, such as `/dev/sda`, through partitions, LVM or RAID. Empty " +
+					"when it cannot be told, for instance in a container.",
 			),
 			"devices": schema.ListNestedAttribute{
 				Computed:            true,
@@ -105,7 +111,7 @@ func (d *blockDevicesDataSource) Schema(
 						"type": str(
 							"`disk`, `part`, `lvm`, `crypt`, `raid1`, `loop`, `rom`...",
 						),
-						"size": schema.Int64Attribute{
+						attrSize: schema.Int64Attribute{
 							Computed:            true,
 							MarkdownDescription: "Size in bytes.",
 						},
@@ -141,24 +147,25 @@ func (d *blockDevicesDataSource) Read(
 	req datasource.ReadRequest,
 	resp *datasource.ReadResponse,
 ) {
-	var m blockDevicesModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	var model blockDevicesModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &model)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
 	timeout := defaultDiskWaitTimeout
-	if v := m.WaitTimeout.ValueString(); v != "" {
+	if v := model.WaitTimeout.ValueString(); v != "" {
 		timeout, _ = time.ParseDuration(v) // Validated by the schema.
 	}
 
-	want := int(m.WaitForDisks.ValueInt64())
+	want := int(model.WaitForDisks.ValueInt64())
 	deadline := time.Now().Add(timeout)
 
 	for {
 		devices, root, err := d.client.BlockDevices(ctx)
 		if err != nil {
 			resp.Diagnostics.AddError("Cannot list block devices", err.Error())
+
 			return
 		}
 
@@ -171,10 +178,10 @@ func (d *blockDevicesDataSource) Read(
 		}
 
 		if len(disks) >= want {
-			m.ID = types.StringValue("block_devices")
-			m.RootDisk = types.StringValue(root)
-			m.Devices = blockDeviceModels(devices)
-			resp.Diagnostics.Append(resp.State.Set(ctx, m)...)
+			model.ID = types.StringValue("block_devices")
+			model.RootDisk = types.StringValue(root)
+			model.Devices = blockDeviceModels(devices)
+			resp.Diagnostics.Append(resp.State.Set(ctx, model)...)
 
 			return
 		}
@@ -197,6 +204,7 @@ func (d *blockDevicesDataSource) Read(
 		select {
 		case <-ctx.Done():
 			resp.Diagnostics.AddError("Disks not found", ctx.Err().Error())
+
 			return
 		case <-time.After(diskPollInterval):
 		}

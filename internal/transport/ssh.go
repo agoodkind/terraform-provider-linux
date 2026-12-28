@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,10 +15,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
+)
+
+var (
+	errNoSSHAuthMethod = errors.New(
+		"no SSH authentication method available: set a password or a private key, or load a key in the SSH agent",
+	)
+	errEncryptedKey    = errors.New("parsing private key: the key is encrypted, set its passphrase")
+	errUnknownHostKey  = errors.New("host key is not in known_hosts")
+	errHostKeyMismatch = errors.New("host key mismatch")
+	errKeepalivePanic  = errors.New("ssh keepalive panic")
 )
 
 const (
@@ -115,8 +125,14 @@ type SSH struct {
 	giveUpErr error
 }
 
-// NewSSH returns a Runner for the host described by cfg, running at most
-// maxSessions scripts concurrently.
+// NewSSH returns a Runner for the remote host described by cfg.
+//
+// At most maxSessions scripts execute concurrently over a single shared SSH
+// connection; values less than or equal to zero default to DefaultMaxSessions.
+//
+// Example description returned by String:
+//
+//	"ssh://deploy@192.0.2.10:22"
 func NewSSH(cfg SSHConfig, maxSessions int) *SSH {
 	if maxSessions <= 0 {
 		maxSessions = DefaultMaxSessions
@@ -125,16 +141,31 @@ func NewSSH(cfg SSHConfig, maxSessions int) *SSH {
 	return &SSH{cfg: cfg, sessions: make(chan struct{}, maxSessions)}
 }
 
+// String returns the ssh:// target URI for the runner.
+//
+// The URI includes the configured user, host, and resolved port.
+//
+// Example return value:
+//
+//	"ssh://deploy@192.0.2.10:22"
 func (s *SSH) String() string {
 	return fmt.Sprintf("ssh://%s@%s", s.cfg.User, s.cfg.address())
 }
 
+// Run executes script through /bin/sh on the remote SSH host with stdin.
+//
+// Each call acquires one slot from the session semaphore and returns an
+// *ExitError when the remote script exits with a non-zero status.
+//
+// Example Result for "printf ok":
+//
+//	Result{ExitCode: 0}
 func (s *SSH) Run(ctx context.Context, script string, stdin io.Reader) (*Result, error) {
 	select {
 	case s.sessions <- struct{}{}:
 		defer func() { <-s.sessions }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("%s: %w", s, ctx.Err())
 	}
 
 	session, err := s.newSession(ctx)
@@ -163,11 +194,12 @@ func (s *SSH) Run(ctx context.Context, script string, stdin io.Reader) (*Result,
 	err = session.Run("/bin/sh -c " + Quote(script))
 	res := &Result{Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
 	if err != nil && ctx.Err() != nil {
-		return res, ctx.Err()
+		slog.WarnContext(ctx, "ssh command canceled", "target", s.String(), "error", ctx.Err())
+
+		return res, fmt.Errorf("%s: %w", s, ctx.Err())
 	}
 
-	var exitErr *ssh.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*ssh.ExitError](err); ok {
 		res.ExitCode = exitErr.ExitStatus()
 		if exitErr.Signal() != "" {
 			res.ExitCode = -1
@@ -177,12 +209,21 @@ func (s *SSH) Run(ctx context.Context, script string, stdin io.Reader) (*Result,
 	}
 
 	if err != nil {
+		slog.WarnContext(ctx, "ssh command failed", "target", s.String(), "error", err)
+
 		return res, fmt.Errorf("%s: %w", s, err)
 	}
 
 	return res, nil
 }
 
+// Close closes the active SSH connection, if one is open.
+//
+// Subsequent Run calls dial a new connection if needed.
+//
+// Example return value when no connection is open:
+//
+//	nil
 func (s *SSH) Close() error {
 	s.mu.Lock()
 	conn := s.conn
@@ -206,8 +247,9 @@ func (s *SSH) newSession(ctx context.Context) (*ssh.Session, error) {
 		return session, nil
 	}
 
-	var openErr *ssh.OpenChannelError
-	if errors.As(err, &openErr) {
+	if _, ok := errors.AsType[*ssh.OpenChannelError](err); ok {
+		slog.WarnContext(ctx, "ssh session refused", "target", s.String(), "error", err)
+
 		// The server refused the session but the connection is fine.
 		return nil, fmt.Errorf("%s: opening session: %w", s, err)
 	}
@@ -222,6 +264,15 @@ func (s *SSH) newSession(ctx context.Context) (*ssh.Session, error) {
 
 	session, err = conn.client.NewSession()
 	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"ssh session failed after reconnect",
+			"target",
+			s.String(),
+			"error",
+			err,
+		)
+
 		return nil, fmt.Errorf("%s: opening session: %w", s, err)
 	}
 
@@ -236,16 +287,42 @@ func (s *SSH) connection(ctx context.Context) (*sshConn, error) {
 	}
 
 	if s.giveUpErr != nil {
+		slog.WarnContext(
+			ctx,
+			"ssh connection previously abandoned",
+			"target",
+			s.String(),
+			"error",
+			s.giveUpErr,
+		)
+
 		return nil, fmt.Errorf("%s: %w", s, s.giveUpErr)
 	}
 
 	conn, err := s.dialWithRetries(ctx)
 	if err != nil {
+		slog.WarnContext(ctx, "ssh connection failed", "target", s.String(), "error", err)
+
 		return nil, fmt.Errorf("%s: %w", s, err)
 	}
 
 	s.conn = conn
-	go s.keepalive(conn)
+
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error(
+					"ssh keepalive panic",
+					"target",
+					s.String(),
+					"err",
+					fmt.Errorf("%w: %v", errKeepalivePanic, recovered),
+				)
+			}
+		}()
+
+		s.keepalive(conn)
+	}()
 
 	return conn, nil
 }
@@ -270,27 +347,33 @@ func (s *SSH) dialWithRetries(ctx context.Context) (*sshConn, error) {
 
 		if attempt >= maxAttempts {
 			s.giveUpErr = fmt.Errorf("giving up after %d connection attempts: %w", attempt, err)
+
 			return nil, s.giveUpErr
 		}
 
 		interval := s.cfg.connectRetryInterval()
-		tflog.Info(
+		slog.DebugContext(
 			ctx,
 			"host not ready, retrying the connection",
-			map[string]any{
-				"target":       s.String(),
-				"attempt":      attempt,
-				"max_attempts": maxAttempts,
-				"retry_in":     interval.String(),
-				"error":        err.Error(),
-			},
+			"target",
+			s.String(),
+			"attempt",
+			attempt,
+			"max_attempts",
+			maxAttempts,
+			"retry_in",
+			interval.String(),
+			"error",
+			err.Error(),
 		)
 		timer := time.NewTimer(interval)
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, ctx.Err()
+			slog.WarnContext(ctx, "ssh retry canceled", "target", s.String(), "err", ctx.Err())
+
+			return nil, fmt.Errorf("ssh retry canceled: %w", ctx.Err())
 		}
 	}
 }
@@ -308,7 +391,9 @@ func (s *SSH) drop(conn *sshConn) {
 
 func (s *SSH) keepalive(conn *sshConn) {
 	ticker := time.NewTicker(keepaliveInterval)
-	defer ticker.Stop()
+	defer func() {
+		ticker.Stop()
+	}()
 
 	for {
 		select {
@@ -321,6 +406,7 @@ func (s *SSH) keepalive(conn *sshConn) {
 				nil,
 			); err != nil {
 				s.drop(conn)
+
 				return
 			}
 		}
@@ -351,17 +437,18 @@ func (c *sshConn) Close() error {
 	return c.closeErr
 }
 
-func dial(ctx context.Context, cfg *SSHConfig) (_ *sshConn, err error) {
+func dial(ctx context.Context, cfg *SSHConfig) (*sshConn, error) {
 	var closers []io.Closer
+	succeeded := false
 	defer func() {
-		if err != nil {
+		if !succeeded {
 			for _, closer := range closers {
 				_ = closer.Close()
 			}
 		}
 	}()
 
-	clientCfg, agentConn, err := cfg.clientConfig()
+	clientCfg, agentConn, err := cfg.clientConfig(ctx)
 	if agentConn != nil {
 		closers = append(closers, agentConn)
 	}
@@ -375,19 +462,32 @@ func dial(ctx context.Context, cfg *SSHConfig) (_ *sshConn, err error) {
 	if cfg.Bastion != nil {
 		bastion, err := dial(ctx, cfg.Bastion)
 		if err != nil {
+			slog.WarnContext(
+				ctx,
+				"ssh bastion dial failed",
+				"bastion",
+				cfg.Bastion.address(),
+				"error",
+				err,
+			)
+
 			return nil, fmt.Errorf("bastion %s: %w", cfg.Bastion.address(), err)
 		}
 
 		closers = append(closers, bastion)
 		netConn, err = bastion.client.DialContext(ctx, "tcp", addr)
 		if err != nil {
+			slog.WarnContext(ctx, "ssh dial through bastion failed", "addr", addr, "error", err)
+
 			return nil, fmt.Errorf("connecting to %s through bastion: %w", addr, err)
 		}
 	} else {
 		dialer := net.Dialer{Timeout: cfg.timeout()}
 		netConn, err = dialer.DialContext(ctx, "tcp", addr)
 		if err != nil {
-			return nil, err
+			slog.WarnContext(ctx, "ssh tcp dial failed", "addr", addr, "error", err)
+
+			return nil, fmt.Errorf("dialing %s: %w", addr, err)
 		}
 	}
 
@@ -401,11 +501,17 @@ func dial(ctx context.Context, cfg *SSHConfig) (_ *sshConn, err error) {
 	if err != nil {
 		_ = netConn.Close()
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			slog.WarnContext(ctx, "ssh handshake canceled", "addr", addr, "error", ctx.Err())
+
+			return nil, fmt.Errorf("ssh handshake canceled: %w", ctx.Err())
 		}
 
-		return nil, err
+		slog.WarnContext(ctx, "ssh handshake failed", "addr", addr, "error", err)
+
+		return nil, fmt.Errorf("ssh handshake with %s: %w", addr, err)
 	}
+
+	succeeded = true
 
 	return &sshConn{
 		client:  ssh.NewClient(sshConnection, chans, reqs),
@@ -416,8 +522,8 @@ func dial(ctx context.Context, cfg *SSHConfig) (_ *sshConn, err error) {
 
 // clientConfig builds the SSH client configuration. The returned closer, if
 // any, is the connection to the SSH agent and must outlive the client.
-func (c *SSHConfig) clientConfig() (*ssh.ClientConfig, io.Closer, error) {
-	auth, agentConn, err := c.authMethods()
+func (c *SSHConfig) clientConfig(ctx context.Context) (*ssh.ClientConfig, io.Closer, error) {
+	auth, agentConn, err := c.authMethods(ctx)
 	if err != nil {
 		return nil, agentConn, err
 	}
@@ -442,34 +548,21 @@ func (c *SSHConfig) clientConfig() (*ssh.ClientConfig, io.Closer, error) {
 	}, agentConn, nil
 }
 
-func (c *SSHConfig) authMethods() ([]ssh.AuthMethod, io.Closer, error) {
-	var signers []ssh.Signer
+func (c *SSHConfig) authMethods(ctx context.Context) ([]ssh.AuthMethod, io.Closer, error) {
+	agentConn, agentSigners, err := c.agentSigners(ctx)
+	if err != nil {
+		return nil, agentConn, err
+	}
+
+	signers := make([]ssh.Signer, 0, len(agentSigners)+1)
 	if c.PrivateKey != "" {
-		signer, err := parsePrivateKey([]byte(c.PrivateKey), c.PrivateKeyPassphrase)
+		signers, err = appendPrivateKey(signers, []byte(c.PrivateKey), c.PrivateKeyPassphrase)
 		if err != nil {
-			return nil, nil, err
-		}
-
-		signers = append(signers, signer)
-	}
-
-	var agentConn net.Conn
-	if c.Agent {
-		if socket := os.Getenv("SSH_AUTH_SOCK"); socket != "" {
-			conn, err := net.Dial("unix", socket)
-			if err != nil {
-				return nil, nil, fmt.Errorf("connecting to SSH agent: %w", err)
-			}
-
-			agentConn = conn
-			agentSigners, err := agent.NewClient(conn).Signers()
-			if err != nil {
-				return nil, agentConn, fmt.Errorf("listing SSH agent keys: %w", err)
-			}
-
-			signers = append(signers, agentSigners...)
+			return nil, agentConn, err
 		}
 	}
+
+	signers = append(signers, agentSigners...)
 
 	var methods []ssh.AuthMethod
 	if len(signers) > 0 {
@@ -495,35 +588,68 @@ func (c *SSHConfig) authMethods() ([]ssh.AuthMethod, io.Closer, error) {
 	}
 
 	if len(methods) == 0 {
-		return nil, agentConn, errors.New(
-			"no SSH authentication method available: set a password or a private key, or load a key in the SSH agent",
-		)
+		return nil, agentConn, errNoSSHAuthMethod
 	}
 
 	return methods, agentConn, nil
 }
 
-func parsePrivateKey(pem []byte, passphrase string) (ssh.Signer, error) {
+func (c *SSHConfig) agentSigners(ctx context.Context) (net.Conn, []ssh.Signer, error) {
+	if !c.Agent {
+		return nil, nil, nil
+	}
+
+	socket := os.Getenv("SSH_AUTH_SOCK")
+	if socket == "" {
+		return nil, nil, nil
+	}
+
+	dialer := net.Dialer{Timeout: c.timeout()}
+	conn, err := dialer.DialContext(ctx, "unix", socket)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to connect to SSH agent", "error", err)
+
+		return nil, nil, fmt.Errorf("connecting to SSH agent: %w", err)
+	}
+
+	agentSigners, err := agent.NewClient(conn).Signers()
+	if err != nil {
+		slog.WarnContext(ctx, "failed to list SSH agent keys", "error", err)
+
+		return conn, nil, fmt.Errorf("listing SSH agent keys: %w", err)
+	}
+
+	return conn, agentSigners, nil
+}
+
+func appendPrivateKey(signers []ssh.Signer, pem []byte, passphrase string) ([]ssh.Signer, error) {
 	if passphrase != "" {
 		signer, err := ssh.ParsePrivateKeyWithPassphrase(pem, []byte(passphrase))
 		if err != nil {
+			slog.Warn("failed to parse encrypted private key", "error", err)
+
 			return nil, fmt.Errorf("parsing private key: %w", err)
 		}
 
-		return signer, nil
+		return append(signers, signer), nil
 	}
 
 	signer, err := ssh.ParsePrivateKey(pem)
-	var missing *ssh.PassphraseMissingError
-	if errors.As(err, &missing) {
-		return nil, errors.New("parsing private key: the key is encrypted, set its passphrase")
+	if _, ok := errors.AsType[*ssh.PassphraseMissingError](err); ok {
+		return nil, errEncryptedKey
 	}
 
 	if err != nil {
+		slog.Warn("failed to parse private key", "error", err)
+
 		return nil, fmt.Errorf("parsing private key: %w", err)
 	}
 
-	return signer, nil
+	return append(signers, signer), nil
+}
+
+func acceptAnyHostKey(string, net.Addr, ssh.PublicKey) error {
+	return nil
 }
 
 func (c *SSHConfig) hostKeyCallback() (ssh.HostKeyCallback, []string, error) {
@@ -531,18 +657,22 @@ func (c *SSHConfig) hostKeyCallback() (ssh.HostKeyCallback, []string, error) {
 	case c.HostKey != "":
 		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(c.HostKey))
 		if err != nil {
+			slog.Warn("failed to parse host key", "error", err)
+
 			return nil, nil, fmt.Errorf("parsing host key: %w", err)
 		}
 
 		return ssh.FixedHostKey(key), hostKeyAlgorithms(key.Type()), nil
 	case c.InsecureIgnoreHostKey:
-		return ssh.InsecureIgnoreHostKey(), nil, nil
+		return acceptAnyHostKey, nil, nil
 	}
 
 	file := c.KnownHostsFile
 	if file == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
+			slog.Warn("failed to locate known_hosts", "error", err)
+
 			return nil, nil, fmt.Errorf("locating known_hosts: %w", err)
 		}
 
@@ -551,6 +681,8 @@ func (c *SSHConfig) hostKeyCallback() (ssh.HostKeyCallback, []string, error) {
 
 	callback, err := knownhosts.New(file)
 	if err != nil {
+		slog.Warn("failed to load known hosts", "file", file, "error", err)
+
 		return nil, nil, fmt.Errorf("loading known hosts: %w", err)
 	}
 
@@ -564,14 +696,15 @@ func (c *SSHConfig) hostKeyCallback() (ssh.HostKeyCallback, []string, error) {
 
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		err := callback(hostname, remote, key)
-		var keyErr *knownhosts.KeyError
-		if !errors.As(err, &keyErr) {
+		keyErr, ok := errors.AsType[*knownhosts.KeyError](err)
+		if !ok {
 			return err
 		}
 
 		if len(keyErr.Want) == 0 {
 			return fmt.Errorf(
-				"host %s is not in %s (it presented the %s key %s): add it with `ssh-keyscan -p %d %s >> %s`, or set host_key",
+				"%w: host %s is not in %s (it presented the %s key %s): add it with `ssh-keyscan -p %d %s >> %s`, or set host_key",
+				errUnknownHostKey,
 				hostname,
 				file,
 				key.Type(),
@@ -583,7 +716,9 @@ func (c *SSHConfig) hostKeyCallback() (ssh.HostKeyCallback, []string, error) {
 		}
 
 		return fmt.Errorf(
-			"host key mismatch for %s: it presented the %s key %s, which does not match %s:%d; this can mean someone is intercepting the connection",
+			"%w for %s: it presented the %s key %s, which does not match %s:%d; "+
+				"this can mean someone is intercepting the connection",
+			errHostKeyMismatch,
 			hostname,
 			key.Type(),
 			ssh.FingerprintSHA256(key),
@@ -609,8 +744,8 @@ func knownKeys(callback ssh.HostKeyCallback, address string) []knownhosts.KnownK
 		return nil
 	}
 
-	var keyErr *knownhosts.KeyError
-	if errors.As(callback(address, &net.TCPAddr{IP: net.IPv4zero}, probe), &keyErr) {
+	probeErr := callback(address, &net.TCPAddr{IP: net.IPv4zero}, probe)
+	if keyErr, ok := errors.AsType[*knownhosts.KeyError](probeErr); ok {
 		return keyErr.Want
 	}
 

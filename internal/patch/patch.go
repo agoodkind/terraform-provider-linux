@@ -8,9 +8,20 @@ package patch
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
+)
+
+var (
+	errMultipleFiles   = errors.New("the diff touches more than one file")
+	errNoHunk          = errors.New("no hunk found: expected a unified diff (diff -u)")
+	errMalformedHeader = errors.New("malformed header")
+	errUnexpectedLine  = errors.New("unexpected line")
+	errTooManyLines    = errors.New("more lines than announced in the header")
+	errTooFewLines     = errors.New("fewer lines than announced in the header")
+	errHunkMismatch    = errors.New("hunk does not match")
 )
 
 // Patch is a parsed unified diff touching a single file.
@@ -29,91 +40,111 @@ type Hunk struct {
 
 var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
-// Parse parses a unified diff. Lines outside hunks, such as file headers,
-// are ignored, but the diff must not touch more than one file.
+// Parse reads a unified diff into a Patch containing one or more hunks.
+//
+// File headers outside hunks are ignored, and diffs modifying more than one
+// file return an error.
+//
+// Example input diff:
+//
+//	--- a/file.txt
+//	+++ b/file.txt
+//	@@ -1,2 +1,2 @@
+//	-old
+//	+new
+//	 keep
 func Parse(diff string) (*Patch, error) {
 	lines := splitLines(diff)
-	p := &Patch{}
+	parsed := &Patch{}
 	files := 0
 
-	for i := 0; i < len(lines); {
-		line := lines[i]
+	for idx := 0; idx < len(lines); {
+		line := lines[idx]
 		switch {
 		case strings.HasPrefix(
 			line,
 			"--- ",
-		) && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ "):
+		) && idx+1 < len(lines) && strings.HasPrefix(lines[idx+1], "+++ "):
 			files++
 			if files > 1 {
-				return nil, errors.New("the diff touches more than one file")
+				return nil, errMultipleFiles
 			}
 
-			i += 2
+			idx += 2
 		case strings.HasPrefix(line, "@@ "):
-			hunk, n, err := parseHunk(lines[i:])
+			hunk, consumed, err := parseHunk(lines[idx:])
 			if err != nil {
-				return nil, fmt.Errorf("hunk #%d: %w", len(p.Hunks)+1, err)
+				slog.Warn("failed to parse patch hunk", "hunk", len(parsed.Hunks)+1, "error", err)
+
+				return nil, fmt.Errorf("hunk #%d: %w", len(parsed.Hunks)+1, err)
 			}
 
-			p.Hunks = append(p.Hunks, hunk)
-			i += n
+			parsed.Hunks = append(parsed.Hunks, hunk)
+			idx += consumed
 		default:
-			i++
+			idx++
 		}
 	}
 
-	if len(p.Hunks) == 0 {
-		return nil, errors.New("no hunk found: expected a unified diff (diff -u)")
+	if len(parsed.Hunks) == 0 {
+		return nil, errNoHunk
 	}
 
-	return p, nil
+	return parsed, nil
 }
 
 func parseHunk(lines []string) (Hunk, int, error) {
-	m := hunkHeader.FindStringSubmatch(lines[0])
-	if m == nil {
-		return Hunk{}, 0, fmt.Errorf("malformed header %q", strings.TrimRight(lines[0], "\r\n"))
+	match := hunkHeader.FindStringSubmatch(lines[0])
+	if match == nil {
+		slog.Warn("malformed patch hunk header", "header", strings.TrimRight(lines[0], "\r\n"))
+
+		return Hunk{}, 0, fmt.Errorf(
+			"%w %q",
+			errMalformedHeader,
+			strings.TrimRight(lines[0], "\r\n"),
+		)
 	}
 
-	h := Hunk{OldStart: atoi(m[1]), NewStart: atoi(m[3])}
+	hunk := Hunk{OldStart: atoi(match[1]), NewStart: atoi(match[3])}
 	oldCount, newCount := 1, 1
-	if m[2] != "" {
-		oldCount = atoi(m[2])
+	if match[2] != "" {
+		oldCount = atoi(match[2])
 	}
 
-	if m[4] != "" {
-		newCount = atoi(m[4])
+	if match[4] != "" {
+		newCount = atoi(match[4])
 	}
 
 	// lastOld and lastNew tell which blocks the previous line went to, for
 	// the "\ No newline at end of file" marker.
 	var lastOld, lastNew bool
 
-	n := 1
-	for ; n < len(lines); n++ {
-		line := lines[n]
+	consumed := 1
+	for ; consumed < len(lines); consumed++ {
+		line := lines[consumed]
 		if strings.HasPrefix(line, `\`) {
 			if lastOld {
-				h.Old[len(h.Old)-1] = strings.TrimSuffix(h.Old[len(h.Old)-1], "\n")
+				hunk.Old[len(hunk.Old)-1] = strings.TrimSuffix(hunk.Old[len(hunk.Old)-1], "\n")
 			}
 
 			if lastNew {
-				h.New[len(h.New)-1] = strings.TrimSuffix(h.New[len(h.New)-1], "\n")
+				hunk.New[len(hunk.New)-1] = strings.TrimSuffix(hunk.New[len(hunk.New)-1], "\n")
 			}
 
 			lastOld, lastNew = false, false
+
 			continue
 		}
 
-		if len(h.Old) == oldCount && len(h.New) == newCount {
+		if len(hunk.Old) == oldCount && len(hunk.New) == newCount {
 			break
 		}
 
 		var text string
-		var op byte = ' '
+		var opcode byte = ' '
 		if line != "\n" && line != "\r\n" {
 			// Editors often strip the space of empty context lines.
-			op, text = line[0], line[1:]
+			opcode, text = line[0], line[1:]
 		} else {
 			text = line
 		}
@@ -122,44 +153,57 @@ func parseHunk(lines []string) (Hunk, int, error) {
 		// last line of a diff that lacks one.
 		text = strings.TrimSuffix(text, "\n") + "\n"
 
-		switch op {
+		switch opcode {
 		case ' ':
-			h.Old = append(h.Old, text)
-			h.New = append(h.New, text)
+			hunk.Old = append(hunk.Old, text)
+			hunk.New = append(hunk.New, text)
 			lastOld, lastNew = true, true
 		case '-':
-			h.Old = append(h.Old, text)
+			hunk.Old = append(hunk.Old, text)
 			lastOld, lastNew = true, false
 		case '+':
-			h.New = append(h.New, text)
+			hunk.New = append(hunk.New, text)
 			lastOld, lastNew = false, true
 		default:
-			return Hunk{}, 0, fmt.Errorf("unexpected line %q", strings.TrimRight(line, "\r\n"))
+			slog.Warn("unexpected line in patch hunk", "line", strings.TrimRight(line, "\r\n"))
+
+			return Hunk{}, 0, fmt.Errorf(
+				"%w %q",
+				errUnexpectedLine,
+				strings.TrimRight(line, "\r\n"),
+			)
 		}
 
-		if len(h.Old) > oldCount || len(h.New) > newCount {
-			return Hunk{}, 0, errors.New("more lines than announced in the header")
+		if len(hunk.Old) > oldCount || len(hunk.New) > newCount {
+			return Hunk{}, 0, errTooManyLines
 		}
 	}
 
-	if len(h.Old) != oldCount || len(h.New) != newCount {
-		return Hunk{}, 0, errors.New("fewer lines than announced in the header")
+	if len(hunk.Old) != oldCount || len(hunk.New) != newCount {
+		return Hunk{}, 0, errTooFewLines
 	}
 
-	return h, n, nil
+	return hunk, consumed, nil
 }
 
-// Apply applies p to content, or reverts it when reverse is true.
-func Apply(content string, p *Patch, reverse bool) (string, error) {
+// Apply transforms content by applying or reverting every hunk in parsed.
+//
+// When reverse is true, Apply replaces each hunk's new lines with its old
+// lines. An unmatched hunk returns an error.
+//
+// Example input and output:
+//
+//	"old\nkeep\n" -> "new\nkeep\n"
+func Apply(content string, parsed *Patch, reverse bool) (string, error) {
 	lines := splitLines(content)
 	var out []string
 	pos := 0    // lines before pos have been copied to out
 	offset := 0 // shift between announced and actual positions so far
 
-	for i, h := range p.Hunks {
-		from, to, start := h.Old, h.New, h.OldStart
+	for idx, hunk := range parsed.Hunks {
+		from, replacement, start := hunk.Old, hunk.New, hunk.OldStart
 		if reverse {
-			from, to, start = h.New, h.Old, h.NewStart
+			from, replacement, start = hunk.New, hunk.Old, hunk.NewStart
 		}
 
 		// A hunk without old lines inserts after line start; otherwise its
@@ -169,15 +213,17 @@ func Apply(content string, p *Patch, reverse bool) (string, error) {
 			expected--
 		}
 
-		idx := find(lines, from, expected+offset, pos)
-		if idx < 0 {
-			return "", fmt.Errorf("hunk #%d (line %d) does not match", i+1, start)
+		found := find(lines, from, expected+offset, pos)
+		if found < 0 {
+			slog.Warn("patch hunk did not match", "hunk", idx+1, "line", start)
+
+			return "", fmt.Errorf("hunk #%d (line %d): %w", idx+1, start, errHunkMismatch)
 		}
 
-		offset = idx - expected
-		out = append(out, lines[pos:idx]...)
-		out = append(out, to...)
-		pos = idx + len(from)
+		offset = found - expected
+		out = append(out, lines[pos:found]...)
+		out = append(out, replacement...)
+		pos = found + len(from)
 	}
 
 	out = append(out, lines[pos:]...)
@@ -197,13 +243,20 @@ const (
 	Applicable
 )
 
-// Check tells whether p is applied to content, can be applied, or neither.
-func Check(content string, p *Patch) Status {
-	if _, err := Apply(content, p, true); err == nil {
+// Check reports whether parsed is applied, applicable, or conflicting.
+//
+// Check tries reverting parsed first to detect Applied, then tries applying
+// parsed to detect Applicable, and otherwise returns Conflict.
+//
+// Example result when parsed matches content:
+//
+//	Applicable
+func Check(content string, parsed *Patch) Status {
+	if _, err := Apply(content, parsed, true); err == nil {
 		return Applied
 	}
 
-	if _, err := Apply(content, p, false); err == nil {
+	if _, err := Apply(content, parsed, false); err == nil {
 		return Applicable
 	}
 
@@ -261,6 +314,7 @@ func splitLines(s string) []string {
 }
 
 func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
-	return n
+	val, _ := strconv.Atoi(s)
+
+	return val
 }

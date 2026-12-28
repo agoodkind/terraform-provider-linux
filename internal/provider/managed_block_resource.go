@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 
@@ -29,8 +30,8 @@ const defaultBlockMarker = "# {mark} TERRAFORM MANAGED BLOCK"
 
 var regexpMustContainMark = regexp.MustCompile(`^[^\n]*\{mark\}[^\n]*$`)
 
-// NewFileBlockResource returns the linux_file_block resource.
-func NewFileBlockResource() resource.Resource {
+// newFileBlockResource returns the linux_file_block resource.
+func newFileBlockResource() *fileBlockResource {
 	return &fileBlockResource{}
 }
 
@@ -78,16 +79,16 @@ func (r *fileBlockResource) Schema(
 	attributes := map[string]schema.Attribute{
 		"id": schema.StringAttribute{
 			Computed:            true,
-			MarkdownDescription: "Random identifier.",
+			MarkdownDescription: descRandomID,
 			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 		},
-		"path": schema.StringAttribute{
+		attrPath: schema.StringAttribute{
 			Required:            true,
-			MarkdownDescription: "Absolute path of the file.",
+			MarkdownDescription: descAbsoluteFilePath,
 			Validators:          []validator.String{pathValidator{}},
 			PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 		},
-		"content": schema.StringAttribute{
+		attrContent: schema.StringAttribute{
 			Required:            true,
 			MarkdownDescription: "Lines kept between the markers.",
 		},
@@ -95,7 +96,8 @@ func (r *fileBlockResource) Schema(
 			Optional: true,
 			Computed: true,
 			Default:  stringdefault.StaticString(defaultBlockMarker),
-			MarkdownDescription: "Marker line, where `{mark}` becomes `BEGIN` and `END`. Give each block of a file its own marker, such as `# {mark} nginx upstreams`. " +
+			MarkdownDescription: "Marker line, where `{mark}` becomes `BEGIN` and `END`. Give each block of a file its own " +
+				"marker, such as `# {mark} nginx upstreams`. " +
 				"Defaults to `" + defaultBlockMarker + "`.",
 			Validators: []validator.String{
 				stringvalidator.RegexMatches(
@@ -107,13 +109,12 @@ func (r *fileBlockResource) Schema(
 		},
 	}
 
-	for name, attribute := range insertPositionAttributes("block") {
-		attributes[name] = attribute
-	}
+	maps.Copy(attributes, insertPositionAttributes("block"))
 
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a block of lines between two marker lines in a file, like Ansible's `blockinfile`. " +
-			"The rest of the file is left untouched. Changes made to the block outside of Terraform show up in the plan. " +
+			"The rest of the file is left untouched. Changes made to the block outside of Terraform show up " +
+			"in the plan. " +
 			"Destroying the resource removes the block and its markers.",
 		Attributes: attributes,
 	}
@@ -135,10 +136,10 @@ func (r *fileBlockResource) ValidateConfig(
 	}
 
 	spec := cfg.spec()
-	for _, line := range strings.Split(cfg.Content.ValueString(), "\n") {
+	for line := range strings.SplitSeq(cfg.Content.ValueString(), "\n") {
 		if line == spec.Begin || line == spec.End {
 			resp.Diagnostics.AddAttributeError(
-				path.Root("content"),
+				path.Root(attrContent),
 				"Invalid content",
 				fmt.Sprintf("The content must not contain the marker line %q.", line),
 			)
@@ -177,17 +178,20 @@ func (r *fileBlockResource) Read(
 	content, err := r.client.ReadFile(ctx, state.Path.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read file", err.Error())
+
 		return
 	}
 
 	inner, ok := state.spec().Find(string(content))
 	if !ok {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
@@ -258,6 +262,7 @@ func (r *fileBlockResource) ensure(
 	)
 	if err != nil {
 		addError("Cannot edit file", err.Error())
+
 		return false
 	}
 

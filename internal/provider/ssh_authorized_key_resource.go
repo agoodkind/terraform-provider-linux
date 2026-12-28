@@ -20,8 +20,8 @@ import (
 
 var _ resource.ResourceWithConfigure = (*sshAuthorizedKeyResource)(nil)
 
-// NewSSHAuthorizedKeyResource returns the linux_ssh_authorized_key resource.
-func NewSSHAuthorizedKeyResource() resource.Resource {
+// newSSHAuthorizedKeyResource returns the linux_ssh_authorized_key resource.
+func newSSHAuthorizedKeyResource() *sshAuthorizedKeyResource {
 	return &sshAuthorizedKeyResource{}
 }
 
@@ -36,15 +36,24 @@ type sshAuthorizedKeyModel struct {
 	Path types.String `tfsdk:"path"`
 }
 
+func parseAuthorizedKey(line string) ([]byte, string) {
+	key, comment, opts, rest, err := ssh.ParseAuthorizedKey([]byte(line))
+	_ = comment
+	_ = opts
+	_ = rest
+	if err != nil {
+		return nil, ""
+	}
+
+	return key.Marshal(), ssh.FingerprintSHA256(key)
+}
+
 // keyBlob returns the public key of an authorized_keys line, without its
 // options and comment, or nil.
 func keyBlob(line string) []byte {
-	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
-	if err != nil {
-		return nil
-	}
+	blob, _ := parseAuthorizedKey(line)
 
-	return key.Marshal()
+	return blob
 }
 
 // sameKey returns a predicate matching the lines holding the key of line.
@@ -53,6 +62,7 @@ func sameKey(line string) func(string) bool {
 
 	return func(other string) bool {
 		b := keyBlob(other)
+
 		return b != nil && bytes.Equal(b, blob)
 	}
 }
@@ -71,15 +81,17 @@ func (r *sshAuthorizedKeyResource) Schema(
 	resp *resource.SchemaResponse,
 ) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Authorizes a public key to log in as a user, in `~/.ssh/authorized_keys`, like Ansible's `authorized_key`. " +
-			"The `.ssh` directory and the file are created with the right owner and permissions when needed. Other keys are left untouched.",
+		MarkdownDescription: "Authorizes a public key to log in as a user, in `~/.ssh/authorized_keys`, like Ansible's " +
+			"`authorized_key`. " +
+			"The `.ssh` directory and the file are created with the right owner and permissions when needed. " +
+			"Other keys are left untouched.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "User and fingerprint of the key.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"user": schema.StringAttribute{
+			attrUser: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "User the key logs in as.",
 				Validators:          []validator.String{accountNameValidator},
@@ -87,12 +99,13 @@ func (r *sshAuthorizedKeyResource) Schema(
 			},
 			"key": schema.StringAttribute{
 				Required: true,
-				MarkdownDescription: "Public key, as a line of `authorized_keys`: optional options, key type, base64 key and optional comment, " +
+				MarkdownDescription: "Public key, as a line of `authorized_keys`: optional options, key type, base64 key and " +
+					"optional comment, " +
 					"such as `ssh-ed25519 AAAA... alice@laptop`.",
 				Validators:    []validator.String{authorizedKeyValidator{}},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Path of the `authorized_keys` file.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
@@ -115,6 +128,7 @@ func (r *sshAuthorizedKeyResource) Create(
 	user, err := r.client.User(ctx, plan.User.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot find user", err.Error())
+
 		return
 	}
 
@@ -124,6 +138,7 @@ func (r *sshAuthorizedKeyResource) Create(
 	dirAttrs.Mode, fileAttrs.Mode = "0700", "0600"
 	if err := r.client.Mkdir(ctx, dir, dirAttrs, false); err != nil {
 		resp.Diagnostics.AddError("Cannot create .ssh directory", err.Error())
+
 		return
 	}
 
@@ -137,16 +152,18 @@ func (r *sshAuthorizedKeyResource) Create(
 		func(content []byte) ([]byte, error) {
 			// Replace the line holding the same key, to update its options.
 			text := textedit.RemoveLines(string(content), matches)
+
 			return []byte(textedit.Line{Line: key}.Ensure(text)), nil
 		},
 	)
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot add key", err.Error())
+
 		return
 	}
 
-	pub, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(key))
-	plan.ID = types.StringValue(plan.User.ValueString() + ":" + ssh.FingerprintSHA256(pub))
+	_, fingerprint := parseAuthorizedKey(key)
+	plan.ID = types.StringValue(plan.User.ValueString() + ":" + fingerprint)
 	plan.Path = types.StringValue(file)
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 }
@@ -165,26 +182,30 @@ func (r *sshAuthorizedKeyResource) Read(
 	content, err := r.client.ReadFile(ctx, state.Path.ValueString())
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read authorized keys", err.Error())
+
 		return
 	}
 
 	matches := sameKey(state.Key.ValueString())
 	found := ""
 
-	for _, line := range strings.Split(string(content), "\n") {
+	for line := range strings.SplitSeq(string(content), "\n") {
 		if matches(line) {
 			found = strings.TrimSpace(line)
+
 			break
 		}
 	}
 
 	if found == "" {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
@@ -258,6 +279,7 @@ func (authorizedKeyValidator) ValidateString(
 			"Invalid public key",
 			"The key must fit on a single line.",
 		)
+
 		return
 	}
 

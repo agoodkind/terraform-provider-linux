@@ -23,8 +23,8 @@ var (
 	_ resource.ResourceWithImportState = (*directoryResource)(nil)
 )
 
-// NewDirectoryResource returns the linux_directory resource.
-func NewDirectoryResource() resource.Resource {
+// newDirectoryResource returns the linux_directory resource.
+func newDirectoryResource() *directoryResource {
 	return &directoryResource{}
 }
 
@@ -71,44 +71,48 @@ func (r *directoryResource) Schema(
 				MarkdownDescription: "Path of the directory.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
-			"path": schema.StringAttribute{
+			attrPath: schema.StringAttribute{
 				Required:            true,
 				MarkdownDescription: "Absolute path of the directory.",
 				Validators:          []validator.String{pathValidator{}},
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
-			"mode": schema.StringAttribute{
+			attrMode: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString("0755"),
 				MarkdownDescription: "Permissions, in octal. Defaults to `0755`.",
 				Validators:          []validator.String{modeValidator},
 			},
-			"owner": schema.StringAttribute{
+			attrOwner: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Owner, as a user name or UID. Defaults to the user running the commands.",
+				MarkdownDescription: descOwner,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
-			"group": schema.StringAttribute{
+			attrGroup: schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
-				MarkdownDescription: "Group, as a group name or GID. Defaults to the primary group of the user running the commands.",
+				MarkdownDescription: descGroup,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
-			"create_parents": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(true),
-				MarkdownDescription: "Create missing parent directories, like `mkdir -p`. They are not removed with the directory. Defaults to `true`.",
+			attrCreateParents: schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(true),
+				MarkdownDescription: "Create missing parent directories, like `mkdir -p`. " +
+					"They are not removed with the directory. " +
+					"Defaults to `true`.",
 			},
 			"force_destroy": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(false),
-				MarkdownDescription: "On destroy, delete the directory with everything it contains. Otherwise destroying fails when the directory is not empty. Defaults to `false`.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				MarkdownDescription: "On destroy, delete the directory with everything it " +
+					"contains. Otherwise destroying fails when " +
+					"the directory is not empty. Defaults to `false`.",
 			},
 		},
 	}
@@ -132,6 +136,7 @@ func (r *directoryResource) Create(
 		plan.CreateParents.ValueBool(),
 	); err != nil {
 		resp.Diagnostics.AddError("Cannot create directory", err.Error())
+
 		return
 	}
 
@@ -151,22 +156,24 @@ func (r *directoryResource) Read(
 		return
 	}
 
-	p := state.Path.ValueString()
-	info, err := r.client.Stat(ctx, p)
+	dirPath := state.Path.ValueString()
+	info, err := r.client.Stat(ctx, dirPath)
 	if system.IsNotExist(err) {
 		resp.State.RemoveResource(ctx)
+
 		return
 	}
 
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot read directory", err.Error())
+
 		return
 	}
 
 	if info.Type != system.TypeDirectory {
 		resp.Diagnostics.AddWarning(
 			"Not a directory",
-			fmt.Sprintf("%s is a %s, not a directory.", p, info.Type),
+			fmt.Sprintf("%s is a %s, not a directory.", dirPath, info.Type),
 		)
 		resp.State.RemoveResource(ctx)
 
@@ -207,6 +214,7 @@ func (r *directoryResource) Update(
 			plan.attributes(),
 		); err != nil {
 			resp.Diagnostics.AddError("Cannot update directory", err.Error())
+
 			return
 		}
 	}
@@ -250,26 +258,28 @@ func (r *directoryResource) ImportState(
 			"Invalid import ID",
 			fmt.Sprintf("The ID must be the path of the directory: %q %s.", req.ID, err),
 		)
+
 		return
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("path"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attrPath), req.ID)...)
 }
 
 // refreshAttributes stores the actual mode, owner and group of the directory.
 func (r *directoryResource) refreshAttributes(
 	ctx context.Context,
-	m *directoryModel,
+	model *directoryModel,
 	addError func(string, string),
 ) {
-	info, err := r.client.Stat(ctx, m.Path.ValueString())
+	info, err := r.client.Stat(ctx, model.Path.ValueString())
 	if err != nil {
 		addError("Cannot read directory", err.Error())
+
 		return
 	}
 
-	m.Mode = modeValue(m.Mode, info.Mode)
-	m.Owner = ownerValue(m.Owner, info.Owner, info.UID)
-	m.Group = ownerValue(m.Group, info.Group, info.GID)
+	model.Mode = modeValue(model.Mode, info.Mode)
+	model.Owner = ownerValue(model.Owner, info.Owner, info.UID)
+	model.Group = ownerValue(model.Group, info.Group, info.GID)
 }

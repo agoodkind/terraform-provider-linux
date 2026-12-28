@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"regexp"
 	"strconv"
@@ -12,9 +13,57 @@ import (
 	"time"
 )
 
-// deviceWait bounds how long operations wait for a device that is not there
-// yet, such as a volume being attached.
-const deviceWait = 2 * time.Minute
+const (
+	// deviceWait bounds how long operations wait for a device that is not
+	// there yet, such as a volume being attached.
+	deviceWait         = 2 * time.Minute
+	devicePollInterval = 2 * time.Second
+	gptBackupSectors   = 34
+	hexBase            = 16
+	hexEscapeLen       = 4
+	hexEscapeAdvance   = 3
+	kibShift           = 10
+	mibShift           = 20
+	gibShift           = 30
+	tibShift           = 40
+	maxSizeBitShift    = 62
+	minGrowBytes       = 1 << mibShift
+)
+
+type deviceInfoField string
+
+const (
+	devFieldPath       deviceInfoField = "path"
+	devFieldSize       deviceInfoField = "size"
+	devFieldSectorSize deviceInfoField = "sectorsize"
+)
+
+type filesystemType string
+
+const (
+	fsExt2  filesystemType = "ext2"
+	fsExt3  filesystemType = "ext3"
+	fsExt4  filesystemType = "ext4"
+	fsXFS   filesystemType = "xfs"
+	fsBtrfs filesystemType = "btrfs"
+	fsVFAT  filesystemType = "vfat"
+	fsSwap  filesystemType = fsTypeSwap
+)
+
+var (
+	errUnexpectedDeviceInfo = errors.New("unexpected device information")
+	errInvalidSizeFormat    = errors.New("not a size such as 512M, 20G or 1T")
+	errNonPositiveSize      = errors.New("not a positive size")
+	errSizeTooLarge         = errors.New("size is too large")
+	errRefusePartition      = errors.New("refusing to partition device with existing signature")
+	errNoPartitionTable     = errors.New("no partition table")
+	errUnsupportedPartTable = errors.New("only GPT partition tables are supported")
+	errPartitionMissing     = errors.New("partition missing after writing it")
+	errNoSuchPartition      = errors.New("no such partition")
+	errShrinkUnsupported    = errors.New("shrinking partitions is not supported")
+	errUnsupportedFS        = errors.New("unsupported file system")
+	errUnscalableFS         = errors.New("file system cannot be grown")
+)
 
 // BlockDevice describes a disk, a partition or another block device, as
 // lsblk reports it.
@@ -36,7 +85,8 @@ type BlockDevice struct {
 	ReadOnly   bool
 }
 
-const lsblkColumns = "NAME,KNAME,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,UUID,LABEL,PARTUUID,PARTLABEL,MOUNTPOINT,PKNAME,RO"
+const lsblkColumns = "NAME,KNAME,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE," +
+	"UUID,LABEL,PARTUUID,PARTLABEL,MOUNTPOINT,PKNAME,RO"
 
 var lsblkPair = regexp.MustCompile(`([A-Z_:-]+)="([^"]*)"`)
 
@@ -44,15 +94,15 @@ var lsblkPair = regexp.MustCompile(`([A-Z_:-]+)="([^"]*)"`)
 func parseLsblkPairs(out string) []map[string]string {
 	var rows []map[string]string
 
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 
 		row := map[string]string{}
 
-		for _, m := range lsblkPair.FindAllStringSubmatch(line, -1) {
-			row[m[1]] = unescapeHex(m[2])
+		for _, match := range lsblkPair.FindAllStringSubmatch(line, -1) {
+			row[match[1]] = unescapeHex(match[2])
 		}
 
 		rows = append(rows, row)
@@ -62,33 +112,39 @@ func parseLsblkPairs(out string) []map[string]string {
 }
 
 // unescapeHex decodes the \xHH escapes lsblk and blkid use.
-func unescapeHex(s string) string {
-	if !strings.Contains(s, `\x`) {
-		return s
+func unescapeHex(raw string) string {
+	if !strings.Contains(raw, `\x`) {
+		return raw
 	}
 
-	var b strings.Builder
+	var buf strings.Builder
 
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+3 < len(s) && s[i+1] == 'x' {
-			if n, err := strconv.ParseUint(s[i+2:i+4], 16, 8); err == nil {
-				b.WriteByte(byte(n))
-				i += 3
+	for idx := 0; idx < len(raw); idx++ {
+		if raw[idx] == '\\' && idx+hexEscapeAdvance < len(raw) && raw[idx+1] == 'x' {
+			if val, err := strconv.ParseUint(
+				raw[idx+2:idx+hexEscapeLen],
+				hexBase,
+				bitSize8,
+			); err == nil {
+				buf.WriteByte(byte(val))
+				idx += hexEscapeAdvance
+
 				continue
 			}
 		}
 
-		b.WriteByte(s[i])
+		buf.WriteByte(raw[idx])
 	}
 
-	return b.String()
+	return buf.String()
 }
 
 func parseBlockDevices(out string) []BlockDevice {
-	var devices []BlockDevice
+	rows := parseLsblkPairs(out)
+	devices := make([]BlockDevice, 0, len(rows))
 
-	for _, row := range parseLsblkPairs(out) {
-		size, _ := strconv.ParseInt(row["SIZE"], 10, 64)
+	for _, row := range rows {
+		size, _ := strconv.ParseInt(row["SIZE"], decimalBase, bitSize64)
 		devices = append(
 			devices,
 			BlockDevice{
@@ -114,23 +170,33 @@ func parseBlockDevices(out string) []BlockDevice {
 	return devices
 }
 
-// BlockDevices lists the block devices of the host, and returns the disk
-// holding the root file system, when it can be told.
+// BlockDevices lists block devices on the host and returns the root disk.
+//
+// Device properties come from lsblk --pairs and the root disk is resolved
+// through findmnt and lsblk --inverse.
+//
+// Example root disk return value:
+//
+//	"/dev/sda"
 func (c *Client) BlockDevices(ctx context.Context) ([]BlockDevice, string, error) {
 	out, err := c.exec(
 		ctx,
 		script(
-			"set -e",
+			shellSetE,
 			"lsblk --bytes --pairs --paths --output "+lsblkColumns,
 			"echo ---root---",
 			// The disk under /, through partitions, LVM or RAID.
 			`src=$(findmnt -n -o SOURCE / 2>/dev/null) || src=`,
 			`src=${src%%\[*}`,
-			`case $src in /dev/*) lsblk --pairs --paths --inverse --output NAME,TYPE -- "$src" 2>/dev/null || true ;; esac`,
+			`case $src in /dev/*) `+
+				`lsblk --pairs --paths --inverse --output NAME,TYPE -- "$src" `+
+				`2>/dev/null || true ;; esac`,
 		),
 		nil,
 	)
 	if err != nil {
+		slog.WarnContext(ctx, "failed to list block devices", "err", err)
+
 		return nil, "", fmt.Errorf("listing block devices: %w", err)
 	}
 
@@ -140,6 +206,7 @@ func (c *Client) BlockDevices(ctx context.Context) ([]BlockDevice, string, error
 	for _, row := range parseLsblkPairs(rootOut) {
 		if row["TYPE"] == "disk" {
 			root = row["NAME"]
+
 			break
 		}
 	}
@@ -160,8 +227,13 @@ type DeviceInfo struct {
 	Table *PartitionTable
 }
 
-// Signature describes what the device holds, or returns "" when blkid
-// found nothing on it.
+// Signature summarizes the filesystem or partition table found on d.
+//
+// Empty strings indicate blkid and sfdisk found no signature on the device.
+//
+// Example return value for an ext4 device:
+//
+//	"ext4 signature"
 func (d *DeviceInfo) Signature() string {
 	switch {
 	case d.Probe["TYPE"] != "":
@@ -194,13 +266,27 @@ type Partition struct {
 
 var trailingDigits = regexp.MustCompile(`[0-9]+$`)
 
-// Number returns the number of the partition, from its device node.
+// Number extracts the trailing partition index from p.Node.
+//
+// Device names such as "/dev/nvme0n1p2" or "/dev/sdb1" yield their final
+// numeric suffix.
+//
+// Example result for "/dev/sdb1":
+//
+//	1
 func (p *Partition) Number() int {
-	n, _ := strconv.Atoi(trailingDigits.FindString(p.Node))
-	return n
+	val, _ := strconv.Atoi(trailingDigits.FindString(p.Node))
+
+	return val
 }
 
-// Partition returns the partition with the given number, or nil.
+// Partition returns the partition entry with the given number, or nil.
+//
+// Entries are matched by Partition.Number across t.Partitions.
+//
+// Example result when partition 1 exists:
+//
+//	Partition{Node: "/dev/sdb1", Start: 2048}
 func (t *PartitionTable) Partition(number int) *Partition {
 	for i := range t.Partitions {
 		if t.Partitions[i].Number() == number {
@@ -211,15 +297,20 @@ func (t *PartitionTable) Partition(number int) *Partition {
 	return nil
 }
 
-// MaxEnd returns the last sector partition p can grow to: the sector
-// before the next partition, or the last usable sector of a disk of
-// totalSectors sectors.
-func (t *PartitionTable) MaxEnd(p *Partition, totalSectors int64) int64 {
+// MaxEnd returns the highest sector part can grow to on a GPT disk.
+//
+// Growth stops before the next partition or before the 34-sector GPT backup
+// header at the end of totalSectors.
+//
+// Example result for a 20480-sector disk with one partition:
+//
+//	20446
+func (t *PartitionTable) MaxEnd(part *Partition, totalSectors int64) int64 {
 	// A GPT ends with a backup header and 32 sectors of entries.
-	end := totalSectors - 34
+	end := totalSectors - gptBackupSectors
 
 	for _, other := range t.Partitions {
-		if other.Start > p.Start && other.Start-1 < end {
+		if other.Start > part.Start && other.Start-1 < end {
 			end = other.Start - 1
 		}
 	}
@@ -232,23 +323,25 @@ func parseDeviceInfo(out string) (*DeviceInfo, error) {
 	probeOut, tableOut, _ := strings.Cut(rest, "---sfdisk---\n")
 	info := &DeviceInfo{Probe: map[string]string{}}
 
-	for _, line := range strings.Split(head, "\n") {
+	for line := range strings.SplitSeq(head, "\n") {
 		key, value, _ := strings.Cut(line, "=")
-		switch key {
-		case "path":
+		switch deviceInfoField(key) {
+		case devFieldPath:
 			info.Path = value
-		case "size":
-			info.Size, _ = strconv.ParseInt(value, 10, 64)
-		case "sectorsize":
-			info.SectorSize, _ = strconv.ParseInt(value, 10, 64)
+		case devFieldSize:
+			info.Size, _ = strconv.ParseInt(value, decimalBase, bitSize64)
+		case devFieldSectorSize:
+			info.SectorSize, _ = strconv.ParseInt(value, decimalBase, bitSize64)
 		}
 	}
 
 	if info.Path == "" || info.Size <= 0 || info.SectorSize <= 0 {
-		return nil, fmt.Errorf("unexpected device information %q", head)
+		slog.Warn("unexpected device information", "header", head)
+
+		return nil, fmt.Errorf("%w %q", errUnexpectedDeviceInfo, head)
 	}
 
-	for _, line := range strings.Split(probeOut, "\n") {
+	for line := range strings.SplitSeq(probeOut, "\n") {
 		if key, value, ok := strings.Cut(line, "="); ok {
 			info.Probe[key] = unescapeHex(value)
 		}
@@ -259,6 +352,8 @@ func parseDeviceInfo(out string) (*DeviceInfo, error) {
 			PartitionTable *PartitionTable `json:"partitiontable"`
 		}
 		if err := json.Unmarshal([]byte(tableOut), &parsed); err != nil {
+			slog.Warn("failed to parse sfdisk JSON output", "err", err)
+
 			return nil, fmt.Errorf("parsing sfdisk output: %w", err)
 		}
 
@@ -268,13 +363,25 @@ func parseDeviceInfo(out string) (*DeviceInfo, error) {
 	return info, nil
 }
 
-// DeviceInfo inspects the block device dev, waiting for it to appear.
+// DeviceInfo inspects block device dev, waiting up to deviceWait for it.
+//
+// Size, sector size, blkid probe values, and any sfdisk partition table are
+// populated in the returned DeviceInfo.
+//
+// Example DeviceInfo:
+//
+//	DeviceInfo{Path: "/dev/sdb", Size: 10737418240, SectorSize: 512}
 func (c *Client) DeviceInfo(ctx context.Context, dev string) (*DeviceInfo, error) {
 	return c.deviceInfo(ctx, dev, true)
 }
 
-// DeviceInfoNow inspects the block device dev, failing with an error
-// IsNotExist recognizes when it does not exist.
+// DeviceInfoNow inspects block device dev immediately without waiting.
+//
+// Missing devices return an error recognized by IsNotExist.
+//
+// Example DeviceInfo:
+//
+//	DeviceInfo{Path: "/dev/sdb1", Size: 5368709120, SectorSize: 512}
 func (c *Client) DeviceInfoNow(ctx context.Context, dev string) (*DeviceInfo, error) {
 	return c.deviceInfo(ctx, dev, false)
 }
@@ -286,7 +393,7 @@ func (c *Client) deviceInfo(ctx context.Context, dev string, wait bool) (*Device
 		out, err = c.exec(
 			ctx,
 			script(
-				"set -e",
+				shellSetE,
 				"d=$(readlink -f -- "+q(dev)+")",
 				fmt.Sprintf(`[ -b "$d" ] || exit %d`, exitNotFound),
 				`echo "path=$d"`,
@@ -319,15 +426,24 @@ func (c *Client) deviceInfo(ctx context.Context, dev string, wait bool) (*Device
 	return info, wrap(err, "inspect", dev)
 }
 
-// waitForDevice runs fn until it does not report a missing device, for at
+// waitForDevice runs check until it does not report a missing device, for at
 // most deviceWait.
-func (c *Client) waitForDevice(ctx context.Context, fn func() error) error {
+func (c *Client) waitForDevice(ctx context.Context, check func() error) error {
 	deadline := time.Now().Add(deviceWait)
 
 	for {
-		err := fn()
+		err := check()
 		if !IsNotExist(err) || time.Now().After(deadline) {
 			if IsNotExist(err) {
+				slog.WarnContext(
+					ctx,
+					"block device did not appear",
+					"timeout",
+					deviceWait,
+					"err",
+					err,
+				)
+
 				return fmt.Errorf(
 					"not a block device, or did not appear within %s: %w",
 					deviceWait,
@@ -340,52 +456,78 @@ func (c *Client) waitForDevice(ctx context.Context, fn func() error) error {
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
+			slog.WarnContext(ctx, "device wait canceled", "err", ctx.Err())
+
+			return fmt.Errorf("waiting for device: %w", ctx.Err())
+		case <-time.After(devicePollInterval):
 		}
 	}
 }
 
-// Partition type GUIDs, by short name.
+// PartitionTypes maps GPT partition type short names to their GUIDs.
 var PartitionTypes = map[string]string{
 	"linux":     "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
-	"swap":      "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F",
+	fsTypeSwap:  "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F",
 	"efi":       "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
 	"lvm":       "E6D6D379-F507-44C2-A23C-238F2A3DF928",
 	"raid":      "A19D880F-05FC-4D3B-A006-743F0F84911E",
 	"bios_boot": "21686148-6449-6E6F-744E-656564454649",
 }
 
-// PartitionTypeGUID returns the GUID of a partition type given by its short
-// name or its GUID.
-func PartitionTypeGUID(t string) string {
-	if guid, ok := PartitionTypes[t]; ok {
+// PartitionTypeGUID resolves a short name or raw GUID to an uppercase GUID.
+//
+// Known short names are looked up in PartitionTypes; any other input is
+// uppercased and returned directly.
+//
+// Example input and output:
+//
+//	"linux" -> "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+func PartitionTypeGUID(partType string) string {
+	if guid, ok := PartitionTypes[partType]; ok {
 		return guid
 	}
 
-	return strings.ToUpper(t)
+	return strings.ToUpper(partType)
 }
 
 var sizePattern = regexp.MustCompile(`^([0-9]+)([KMGT])$`)
 
-// ParseSize parses a size such as 512M or 20G, in powers of 1024.
-func ParseSize(s string) (int64, error) {
-	m := sizePattern.FindStringSubmatch(s)
-	if m == nil {
-		return 0, fmt.Errorf("%q is not a size such as 512M, 20G or 1T", s)
+// ParseSize converts a binary size string such as "512M" or "20G" to bytes.
+//
+// Units K, M, G, and T use powers of 1024; zero or overflowing values
+// return an error.
+//
+// Example input and output:
+//
+//	"512M" -> 536870912, nil
+func ParseSize(raw string) (int64, error) {
+	match := sizePattern.FindStringSubmatch(raw)
+	if match == nil {
+		slog.Warn("invalid size format", "size", raw)
+
+		return 0, fmt.Errorf("%q: %w", raw, errInvalidSizeFormat)
 	}
 
-	n, err := strconv.ParseInt(m[1], 10, 64)
-	if err != nil || n == 0 {
-		return 0, fmt.Errorf("%q is not a positive size", s)
+	amount, err := strconv.ParseInt(match[1], decimalBase, bitSize64)
+	if err != nil || amount == 0 {
+		slog.Warn("non-positive size", "size", raw)
+
+		return 0, fmt.Errorf("%q: %w", raw, errNonPositiveSize)
 	}
 
-	shift := map[string]uint{"K": 10, "M": 20, "G": 30, "T": 40}[m[2]]
-	if n > (1<<62)>>shift {
-		return 0, fmt.Errorf("%q is too large", s)
+	shift := map[string]uint{
+		"K": kibShift,
+		"M": mibShift,
+		"G": gibShift,
+		"T": tibShift,
+	}[match[2]]
+	if amount > (1<<maxSizeBitShift)>>shift {
+		slog.Warn("size overflows int64", "size", raw)
+
+		return 0, fmt.Errorf("%q: %w", raw, errSizeTooLarge)
 	}
 
-	return n << shift, nil
+	return amount << shift, nil
 }
 
 // PartitionSpec describes a partition to create.
@@ -399,17 +541,18 @@ type PartitionSpec struct {
 
 // tellKernel makes the kernel pick up the partition table of "$d", even
 // when some of its partitions are in use, and waits for udev.
-const tellKernel = `blockdev --rereadpt "$d" 2>/dev/null || { partx -a -- "$d" 2>/dev/null; partx -u -- "$d" 2>/dev/null; } || true
-if command -v udevadm >/dev/null 2>&1; then udevadm settle || true; fi`
+const tellKernel = `blockdev --rereadpt "$d" 2>/dev/null || ` +
+	`{ partx -a -- "$d" 2>/dev/null; partx -u -- "$d" 2>/dev/null; } || true` + "\n" +
+	`if command -v udevadm >/dev/null 2>&1; then udevadm settle || true; fi`
 
-// sfdiskScript writes a partition table change with sfdisk, reading the
+// sfdisk writes a partition table change with sfdisk, reading the
 // sfdisk script from the standard input.
-func (c *Client) sfdisk(ctx context.Context, d, args, input string) error {
+func (c *Client) sfdisk(ctx context.Context, dev, args, input string) error {
 	_, err := c.exec(
 		ctx,
 		script(
-			"set -e",
-			"d="+q(d),
+			shellSetE,
+			"d="+q(dev),
 			"sfdisk --quiet --no-reread "+args+` -- "$d"`+" <<'EOF'",
 			input,
 			"EOF",
@@ -421,12 +564,14 @@ func (c *Client) sfdisk(ctx context.Context, d, args, input string) error {
 	return err
 }
 
-// EnsurePartition makes sure the partition spec.Number exists on the disk
-// dev. A disk without partition table gets a GPT, unless it holds
-// something else, such as a file system: it is never overwritten. An
-// existing partition is kept as it is, apart from growing it to the
-// requested size. It returns the disk and whether the partition was
-// created.
+// EnsurePartition ensures GPT partition spec.Number exists on disk dev.
+//
+// An empty disk receives a GPT table; disks holding another signature are
+// refused. Returns updated DeviceInfo and whether the partition was created.
+//
+// Example PartitionSpec:
+//
+//	PartitionSpec{Number: 1, Type: "linux", Name: "data"}
 func (c *Client) EnsurePartition(
 	ctx context.Context,
 	dev string,
@@ -444,11 +589,9 @@ func (c *Client) EnsurePartition(
 
 	if disk.Table == nil {
 		if sig := disk.Signature(); sig != "" {
-			return nil, false, fmt.Errorf(
-				"%s has a %s but no partition table: refusing to partition it, as it may hold data",
-				dev,
-				sig,
-			)
+			slog.WarnContext(ctx, "refusing to partition non-empty device", "dev", dev, "sig", sig)
+
+			return nil, false, fmt.Errorf("%s has a %s: %w", dev, sig, errRefusePartition)
 		}
 
 		if err := c.sfdisk(ctx, disk.Path, "", "label: gpt"); err != nil {
@@ -460,18 +603,24 @@ func (c *Client) EnsurePartition(
 		}
 
 		if disk.Table == nil {
+			slog.WarnContext(ctx, "partition table missing after write", "dev", dev)
+
 			return nil, false, fmt.Errorf(
-				"create partition table on %s: no table after writing it",
+				"create partition table on %s: %w",
 				dev,
+				errNoPartitionTable,
 			)
 		}
 	}
 
 	if disk.Table.Label != "gpt" {
+		slog.WarnContext(ctx, "unsupported partition table", "dev", dev, "label", disk.Table.Label)
+
 		return nil, false, fmt.Errorf(
-			"%s has a %s partition table: only GPT is supported",
+			"%s has a %s partition table: %w",
 			dev,
 			disk.Table.Label,
+			errUnsupportedPartTable,
 		)
 	}
 
@@ -481,7 +630,7 @@ func (c *Client) EnsurePartition(
 
 	fields := []string{"type=" + PartitionTypeGUID(spec.Type)}
 	if spec.Size > 0 {
-		fields = append(fields, "size="+strconv.FormatInt(spec.Size/disk.SectorSize, 10))
+		fields = append(fields, "size="+strconv.FormatInt(spec.Size/disk.SectorSize, decimalBase))
 	}
 
 	if spec.Name != "" {
@@ -502,16 +651,19 @@ func (c *Client) EnsurePartition(
 		return nil, false, err
 	}
 
-	p := disk.Table.Partition(spec.Number)
-	if p == nil {
+	part := disk.Table.Partition(spec.Number)
+	if part == nil {
+		slog.WarnContext(ctx, "partition missing after creation", "dev", dev, "number", spec.Number)
+
 		return nil, false, fmt.Errorf(
-			"create partition %d on %s: partition missing after writing it",
+			"create partition %d on %s: %w",
 			spec.Number,
 			dev,
+			errPartitionMissing,
 		)
 	}
 
-	return disk, true, c.waitForNode(ctx, p.Node)
+	return disk, true, c.waitForNode(ctx, part.Node)
 }
 
 // waitForNode waits for the device node of a new partition.
@@ -520,6 +672,7 @@ func (c *Client) waitForNode(ctx context.Context, node string) error {
 		ctx,
 		func() error {
 			_, err := c.exec(ctx, fmt.Sprintf("[ -b %s ] || exit %d", q(node), exitNotFound), nil)
+
 			return err
 		},
 	)
@@ -527,8 +680,14 @@ func (c *Client) waitForNode(ctx context.Context, node string) error {
 	return wrap(err, "wait for", node)
 }
 
-// GrowPartition grows partition number of the disk dev to size bytes, or
-// as much as possible when size is 0. Partitions are never shrunk.
+// GrowPartition expands partition number on dev to size bytes or max space.
+//
+// When size is 0, the partition grows to the maximum contiguous free space.
+// Requests smaller than the current partition size are rejected.
+//
+// Example arguments:
+//
+//	"/dev/sdb", 1, 0
 func (c *Client) GrowPartition(ctx context.Context, dev string, number int, size int64) error {
 	disk, err := c.DeviceInfo(ctx, dev)
 	if err != nil {
@@ -543,29 +702,45 @@ func (c *Client) GrowPartition(ctx context.Context, dev string, number int, size
 	}
 
 	if disk.Table == nil {
-		return fmt.Errorf("grow partition %d of %s: no partition table", number, dev)
+		slog.WarnContext(ctx, "cannot grow partition without table", "dev", dev, "number", number)
+
+		return fmt.Errorf("grow partition %d of %s: %w", number, dev, errNoPartitionTable)
 	}
 
-	p := disk.Table.Partition(number)
-	if p == nil {
-		return fmt.Errorf("grow partition %d of %s: no such partition", number, dev)
+	part := disk.Table.Partition(number)
+	if part == nil {
+		slog.WarnContext(ctx, "cannot grow missing partition", "dev", dev, "number", number)
+
+		return fmt.Errorf("grow partition %d of %s: %w", number, dev, errNoSuchPartition)
 	}
 
 	sectors := disk.Size / disk.SectorSize
-	newSize := disk.Table.MaxEnd(p, sectors) - p.Start + 1
+	newSize := disk.Table.MaxEnd(part, sectors) - part.Start + 1
 	if size > 0 {
 		newSize = size / disk.SectorSize
 	}
 
 	switch {
-	case newSize < p.Size:
+	case newSize < part.Size:
+		slog.WarnContext(
+			ctx,
+			"refusing to shrink partition",
+			"dev",
+			dev,
+			"number",
+			number,
+			"requested_bytes",
+			size,
+		)
+
 		return fmt.Errorf(
-			"partition %d of %s is larger than %d bytes: shrinking partitions is not supported",
+			"partition %d of %s is larger than %d bytes: %w",
 			number,
 			dev,
 			size,
+			errShrinkUnsupported,
 		)
-	case newSize == p.Size:
+	case newSize == part.Size:
 		return nil
 	}
 
@@ -573,7 +748,7 @@ func (c *Client) GrowPartition(ctx context.Context, dev string, number int, size
 		ctx,
 		disk.Path,
 		"-N "+strconv.Itoa(number),
-		", "+strconv.FormatInt(newSize, 10),
+		", "+strconv.FormatInt(newSize, decimalBase),
 	); err != nil {
 		return wrap(err, fmt.Sprintf("grow partition %d of", number), dev)
 	}
@@ -581,7 +756,13 @@ func (c *Client) GrowPartition(ctx context.Context, dev string, number int, size
 	return nil
 }
 
-// SetPartitionType changes the type of partition number of the disk dev.
+// SetPartitionType updates the GPT type GUID of partition number on dev.
+//
+// Short names defined in PartitionTypes are translated to their GUIDs.
+//
+// Example arguments:
+//
+//	"/dev/sdb", 1, "linux"
 func (c *Client) SetPartitionType(
 	ctx context.Context,
 	dev string,
@@ -591,8 +772,14 @@ func (c *Client) SetPartitionType(
 	return c.setPartitionField(ctx, dev, number, "--part-type", PartitionTypeGUID(partType), "type")
 }
 
-// SetPartitionName changes the GPT name of partition number of the disk
-// dev.
+// SetPartitionName updates the GPT partition label of partition number.
+//
+// The disk is locked while sfdisk updates the partition table and notifies
+// the kernel.
+//
+// Example arguments:
+//
+//	"/dev/sdb", 1, "data"
 func (c *Client) SetPartitionName(ctx context.Context, dev string, number int, name string) error {
 	return c.setPartitionField(ctx, dev, number, "--part-label", name, "name")
 }
@@ -613,7 +800,7 @@ func (c *Client) setPartitionField(
 	_, err = c.exec(
 		ctx,
 		script(
-			"set -e",
+			shellSetE,
 			"d="+q(disk.Path),
 			fmt.Sprintf(`sfdisk --quiet --no-reread %s -- "$d" %d %s`, option, number, q(value)),
 			tellKernel,
@@ -624,23 +811,43 @@ func (c *Client) setPartitionField(
 	return wrap(err, fmt.Sprintf("set %s of partition %d of", what, number), dev)
 }
 
-// PartitionGrowable reports whether partition p of disk can grow by at
-// least 1 MiB.
-func PartitionGrowable(disk *DeviceInfo, p *Partition) bool {
+// PartitionGrowable reports whether part on disk can grow by at least 1 MiB.
+//
+// Returns false when disk has no partition table or fewer than 1 MiB of
+// contiguous free space follows part.
+//
+// Example return value when free space follows part:
+//
+//	true
+func PartitionGrowable(disk *DeviceInfo, part *Partition) bool {
 	if disk.Table == nil {
 		return false
 	}
 
-	end := p.Start + p.Size - 1
+	end := part.Start + part.Size - 1
 
-	return (disk.Table.MaxEnd(p, disk.Size/disk.SectorSize)-end)*disk.SectorSize >= 1<<20
+	return (disk.Table.MaxEnd(part, disk.Size/disk.SectorSize)-end)*disk.SectorSize >= minGrowBytes
 }
 
-// Filesystem types supported by MakeFilesystem.
-var FilesystemTypes = []string{"ext2", "ext3", "ext4", "xfs", "btrfs", "vfat", "swap"}
+// FilesystemTypes lists the filesystem types supported by EnsureFilesystem.
+var FilesystemTypes = []string{
+	string(fsExt2),
+	string(fsExt3),
+	string(fsExt4),
+	string(fsXFS),
+	string(fsBtrfs),
+	string(fsVFAT),
+	string(fsSwap),
+}
 
 // GrowableFilesystemTypes can be grown by GrowFilesystem.
-var GrowableFilesystemTypes = []string{"ext2", "ext3", "ext4", "xfs", "btrfs"}
+var GrowableFilesystemTypes = []string{
+	string(fsExt2),
+	string(fsExt3),
+	string(fsExt4),
+	string(fsXFS),
+	string(fsBtrfs),
+}
 
 // ErrFormatted reports a device that already holds something.
 var ErrFormatted = errors.New("the device is not empty")
@@ -656,14 +863,14 @@ type FormatResult struct {
 
 func mkfsCommand(fsType, label string, options []string, overwrite bool) string {
 	var cmd []string
-	switch fsType {
-	case "ext2", "ext3", "ext4":
+	switch filesystemType(fsType) {
+	case fsExt2, fsExt3, fsExt4:
 		// -F: the device was checked, do not ask for a confirmation.
 		cmd = []string{"mkfs." + fsType, "-F", "-q"}
 		if label != "" {
 			cmd = append(cmd, "-L", q(label))
 		}
-	case "xfs", "btrfs":
+	case fsXFS, fsBtrfs:
 		cmd = []string{"mkfs." + fsType, "-q"}
 		if overwrite {
 			cmd = append(cmd, "-f")
@@ -672,12 +879,12 @@ func mkfsCommand(fsType, label string, options []string, overwrite bool) string 
 		if label != "" {
 			cmd = append(cmd, "-L", q(label))
 		}
-	case "vfat":
+	case fsVFAT:
 		cmd = []string{"mkfs.vfat"}
 		if label != "" {
 			cmd = append(cmd, "-n", q(label))
 		}
-	case "swap":
+	case fsSwap:
 		cmd = []string{"mkswap"}
 		if overwrite {
 			cmd = append(cmd, "-f")
@@ -688,17 +895,21 @@ func mkfsCommand(fsType, label string, options []string, overwrite bool) string 
 		}
 	}
 
-	for _, o := range options {
-		cmd = append(cmd, q(o))
+	for _, opt := range options {
+		cmd = append(cmd, q(opt))
 	}
 
 	return strings.Join(append(cmd, `-- "$d"`), " ")
 }
 
-// EnsureFilesystem makes sure the device dev holds a file system of type
-// fsType. A file system of that type already there is kept, with its data:
-// only its label is changed when needed. Anything else on the device makes
-// it fail with ErrFormatted, unless overwrite is set: it is then erased.
+// EnsureFilesystem ensures dev holds a filesystem of type fsType.
+//
+// Matching filesystems are preserved with only their label updated; other
+// signatures return ErrFormatted unless overwrite is true.
+//
+// Example FormatResult:
+//
+//	FormatResult{Formatted: true, UUID: "550e8400-e29b-41d4-a716-446655440000"}
 func (c *Client) EnsureFilesystem(
 	ctx context.Context,
 	dev string,
@@ -725,21 +936,24 @@ func (c *Client) EnsureFilesystem(
 	case info.Signature() != "" && !overwrite:
 		what := info.Signature()
 		if existing != "" {
-			what = fmt.Sprintf("%s file system", existing)
-			if l := info.Probe["LABEL"]; l != "" {
-				what += fmt.Sprintf(" labelled %q", l)
+			what = existing + " file system"
+			if existingLabel := info.Probe["LABEL"]; existingLabel != "" {
+				what += fmt.Sprintf(" labelled %q", existingLabel)
 			}
 		}
 
+		slog.WarnContext(ctx, "refusing to format non-empty device", "dev", dev, "existing", what)
+
 		return nil, fmt.Errorf(
-			"%s already holds a %s: %w. Refusing to format it: set type to match it to use it as it is, or set overwrite to erase it",
+			"%s already holds a %s: %w. Refusing to format it: set type to match it to use it "+
+				"as it is, or set overwrite to erase it",
 			dev,
 			what,
 			ErrFormatted,
 		)
 	}
 
-	lines := []string{"set -e", "d=" + q(info.Path)}
+	lines := []string{shellSetE, "d=" + q(info.Path)}
 	if overwrite {
 		lines = append(lines, `wipefs -a -q -- "$d"`)
 	}
@@ -774,52 +988,74 @@ func (c *Client) filesystemResult(
 	}, nil
 }
 
-// SetFilesystemLabel changes the label of the file system on dev.
+// SetFilesystemLabel updates the volume label of the filesystem on dev.
+//
+// Dispatches to e2label, xfs_admin, btrfs, fatlabel, or swaplabel based on
+// fsType.
+//
+// Example arguments:
+//
+//	"/dev/sdb1", "ext4", "data"
 func (c *Client) SetFilesystemLabel(ctx context.Context, dev, fsType, label string) error {
 	var cmd string
-	switch fsType {
-	case "ext2", "ext3", "ext4":
+	switch filesystemType(fsType) {
+	case fsExt2, fsExt3, fsExt4:
 		cmd = `e2label "$d" "$l"`
-	case "xfs":
+	case fsXFS:
 		cmd = `xfs_admin -L "$l" "$d"`
-	case "btrfs":
+	case fsBtrfs:
 		cmd = `btrfs filesystem label "$d" "$l"`
-	case "vfat":
+	case fsVFAT:
 		cmd = `fatlabel "$d" "$l"`
-	case "swap":
+	case fsSwap:
 		cmd = `swaplabel -L "$l" "$d"`
 	default:
-		return fmt.Errorf("set label of %s: unsupported file system %q", dev, fsType)
+		slog.WarnContext(ctx, "unsupported filesystem for label", "dev", dev, "fs_type", fsType)
+
+		return fmt.Errorf("set label of %s: %w %q", dev, errUnsupportedFS, fsType)
 	}
 
-	_, err := c.exec(ctx, script("set -e", "d="+q(dev), "l="+q(label), cmd), nil)
+	_, err := c.exec(ctx, script(shellSetE, "d="+q(dev), "l="+q(label), cmd), nil)
 
 	return wrap(err, "set label of", dev)
 }
 
-// GrowFilesystem grows the file system on dev to the size of the device.
-// XFS and Btrfs can only grow while mounted.
+// GrowFilesystem expands the filesystem on dev to fill its block device.
+//
+// XFS and Btrfs filesystems require an active mount point; ext2, ext3, and
+// ext4 resize directly via resize2fs.
+//
+// Example arguments:
+//
+//	"/dev/sdb1", "ext4"
 func (c *Client) GrowFilesystem(ctx context.Context, dev, fsType string) error {
 	var cmd string
-	switch fsType {
-	case "ext2", "ext3", "ext4":
+	switch filesystemType(fsType) {
+	case fsExt2, fsExt3, fsExt4:
 		cmd = `resize2fs "$d"`
-	case "xfs", "btrfs":
+	case fsXFS, fsBtrfs:
 		grow := `xfs_growfs "$mp"`
-		if fsType == "btrfs" {
+		if filesystemType(fsType) == fsBtrfs {
 			grow = `btrfs filesystem resize max "$mp"`
 		}
 
 		cmd = script(
 			`mp=$(findmnt -n -o TARGET --source "$d" | head -n 1)`,
-			`[ -n "$mp" ] || { echo "$d must be mounted to grow its `+fsType+` file system" >&2; exit 1; }`,
+			`[ -n "$mp" ] || { echo "$d must be mounted to grow its `+
+				fsType+` file system" >&2; exit 1; }`,
 			grow,
 		)
+	case fsVFAT, fsSwap:
+		slog.WarnContext(ctx, "filesystem cannot be grown", "dev", dev, "fs_type", fsType)
+
+		return fmt.Errorf("grow %s: %s: %w", dev, fsType, errUnscalableFS)
 	default:
-		return fmt.Errorf("grow %s: %s file systems cannot be grown", dev, fsType)
+		slog.WarnContext(ctx, "filesystem cannot be grown", "dev", dev, "fs_type", fsType)
+
+		return fmt.Errorf("grow %s: %s: %w", dev, fsType, errUnscalableFS)
 	}
 
-	_, err := c.exec(ctx, script("set -e", "d=$(readlink -f -- "+q(dev)+")", cmd), nil)
+	_, err := c.exec(ctx, script(shellSetE, "d=$(readlink -f -- "+q(dev)+")", cmd), nil)
 
 	return wrap(err, "grow file system on", dev)
 }

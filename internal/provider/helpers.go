@@ -24,29 +24,40 @@ import (
 	"github.com/labbs/terraform-provider-linux/internal/transport"
 )
 
-// clientFrom extracts the client the provider hands to its resources, data
-// sources and actions. It returns nil when the provider is not configured
-// yet, e.g. during validation.
-func clientFrom(data any, diags *diag.Diagnostics) *system.Client {
-	if data == nil {
-		return nil
-	}
+const (
+	randomIDBytes = 8
 
-	client, ok := data.(*system.Client)
-	if !ok {
-		diags.AddError(
-			"Unexpected provider data",
-			fmt.Sprintf(
-				"Expected *system.Client, got %T. Please report this issue to the provider developers.",
-				data,
-			),
-		)
+	attrPath             = "path"
+	attrName             = "name"
+	attrGroup            = "group"
+	attrMode             = "mode"
+	attrOwner            = "owner"
+	attrCommand          = "command"
+	attrCreateParents    = "create_parents"
+	attrExists           = "exists"
+	attrGID              = "gid"
+	attrTriggers         = "triggers"
+	attrType             = "type"
+	attrUUID             = "uuid"
+	attrContent          = "content"
+	attrDevice           = "device"
+	attrEnvironment      = "environment"
+	attrSHA256           = "sha256"
+	attrSize             = "size"
+	attrUID              = "uid"
+	attrUser             = "user"
+	attrWorkingDirectory = "working_directory"
 
-		return nil
-	}
-
-	return client
-}
+	descAbsoluteFilePath = "Absolute path of the file."
+	descFilePath         = "Path of the file."
+	descGroupName        = "Name of the group."
+	descPackageName      = "Name of the package."
+	descUserName         = "Name of the user."
+	descRandomID         = "Random identifier."
+	descOwner            = "Owner, as a user name or UID. Defaults to the user running the commands."
+	descGroup            = "Group, as a group name or GID. " +
+		"Defaults to the primary group of the user running the commands."
+)
 
 type resourceBase struct {
 	client *system.Client
@@ -57,7 +68,25 @@ func (b *resourceBase) Configure(
 	req resource.ConfigureRequest,
 	resp *resource.ConfigureResponse,
 ) {
-	b.client = clientFrom(req.ProviderData, &resp.Diagnostics)
+	if req.ProviderData == nil {
+		return
+	}
+
+	client, ok := req.ProviderData.(*system.Client)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected provider data",
+			fmt.Sprintf(
+				"Expected *system.Client, got %T. "+
+					"Please report this issue to the provider developers.",
+				req.ProviderData,
+			),
+		)
+
+		return
+	}
+
+	b.client = client
 }
 
 type dataSourceBase struct {
@@ -69,7 +98,25 @@ func (b *dataSourceBase) Configure(
 	req datasource.ConfigureRequest,
 	resp *datasource.ConfigureResponse,
 ) {
-	b.client = clientFrom(req.ProviderData, &resp.Diagnostics)
+	if req.ProviderData == nil {
+		return
+	}
+
+	client, ok := req.ProviderData.(*system.Client)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected provider data",
+			fmt.Sprintf(
+				"Expected *system.Client, got %T. "+
+					"Please report this issue to the provider developers.",
+				req.ProviderData,
+			),
+		)
+
+		return
+	}
+
+	b.client = client
 }
 
 type actionBase struct {
@@ -81,7 +128,25 @@ func (b *actionBase) Configure(
 	req action.ConfigureRequest,
 	resp *action.ConfigureResponse,
 ) {
-	b.client = clientFrom(req.ProviderData, &resp.Diagnostics)
+	if req.ProviderData == nil {
+		return
+	}
+
+	client, ok := req.ProviderData.(*system.Client)
+	if !ok {
+		resp.Diagnostics.AddError(
+			"Unexpected provider data",
+			fmt.Sprintf(
+				"Expected *system.Client, got %T. "+
+					"Please report this issue to the provider developers.",
+				req.ProviderData,
+			),
+		)
+
+		return
+	}
+
+	b.client = client
 }
 
 // Validators shared by the schemas.
@@ -298,13 +363,13 @@ func knownString(v types.String) string {
 }
 
 // stringMap converts a map of strings, ignoring null.
-func stringMap(ctx context.Context, m types.Map, diags *diag.Diagnostics) map[string]string {
-	if m.IsNull() || m.IsUnknown() {
+func stringMap(ctx context.Context, raw types.Map, diags *diag.Diagnostics) map[string]string {
+	if raw.IsNull() || raw.IsUnknown() {
 		return nil
 	}
 
-	out := make(map[string]string, len(m.Elements()))
-	diags.Append(m.ElementsAs(ctx, &out, false)...)
+	out := make(map[string]string, len(raw.Elements()))
+	diags.Append(raw.ElementsAs(ctx, &out, false)...)
 
 	return out
 }
@@ -324,12 +389,13 @@ func addCommandError(diags *diag.Diagnostics, summary string, res *transport.Res
 // sha256Hex returns the hex-encoded SHA-256 digest of data.
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
+
 	return hex.EncodeToString(sum[:])
 }
 
 func randomID() string {
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
+	buf := make([]byte, randomIDBytes)
+	_, _ = rand.Read(buf)
 
-	return hex.EncodeToString(b)
+	return hex.EncodeToString(buf)
 }

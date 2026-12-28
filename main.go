@@ -1,9 +1,12 @@
+// Package main serves the terraform-provider-linux plugin over the
+// Terraform plugin protocol.
 package main
 
 import (
 	"context"
 	"flag"
-	"log"
+	"log/slog"
+	"os"
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 
@@ -27,6 +30,7 @@ func main() {
 		},
 	)
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("provider server failed", "version", version, "err", err)
+		os.Exit(1)
 	}
 }
