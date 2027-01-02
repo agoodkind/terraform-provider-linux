@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/labbs/terraform-provider-linux/internal/transport"
+	"github.com/agoodkind/terraform-provider-linux/internal/transport"
 )
 
 const (

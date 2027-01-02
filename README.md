@@ -49,7 +49,7 @@ The provider connects in one of two modes:
 terraform {
   required_providers {
     linux = {
-      source = "labbs/linux"
+      source = "registry.tf.infra.goodkind.io/goodkind/linux"
     }
   }
 }
@@ -120,4 +120,4 @@ make testenv-up TESTENV_ENGINE=docker \
 
 On a Linux machine, `make testacc` runs the tests locally (`mode = "local"`). Set `LINUX_SUDO=true` and `LINUX_ACC_SYSTEMD=1` to include the tests that need root and systemd. Tests that change the host system-wide (packages, users, kernel parameters, host name...) only run with `LINUX_ACC_ROOT=1`: keep it for throwaway hosts such as the test container.
 
-To try the provider from Terraform without publishing it, add a [development override](https://developer.hashicorp.com/terraform/cli/config/config-file#development-overrides-for-provider-developers) pointing `labbs/linux` to `$GOPATH/bin` after `make install`.
+To try the provider from Terraform without publishing it, add a [development override](https://developer.hashicorp.com/terraform/cli/config/config-file#development-overrides-for-provider-developers) pointing `registry.tf.infra.goodkind.io/goodkind/linux` to `$GOPATH/bin` after `make install`.

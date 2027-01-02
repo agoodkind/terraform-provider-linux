@@ -25,8 +25,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
-	"github.com/labbs/terraform-provider-linux/internal/system"
-	"github.com/labbs/terraform-provider-linux/internal/transport"
+	"github.com/agoodkind/terraform-provider-linux/internal/system"
+	"github.com/agoodkind/terraform-provider-linux/internal/transport"
 )
 
 const (
@@ -35,6 +35,8 @@ const (
 
 	defaultSSHUser = "root"
 	maxTCPPort     = 65535
+
+	envSSHHost = "LINUX_SSH_HOST"
 )
 
 var (
@@ -338,7 +340,7 @@ func newClient(ctx context.Context, cfg providerModel) (*system.Client, diag.Dia
 	mode := stringValue(cfg.Mode, "LINUX_MODE", "")
 	if mode == "" {
 		mode = modeLocal
-		if !cfg.SSH.IsNull() || os.Getenv("LINUX_SSH_HOST") != "" {
+		if !cfg.SSH.IsNull() || os.Getenv(envSSHHost) != "" {
 			mode = modeSSH
 		}
 	}

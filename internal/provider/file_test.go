@@ -18,8 +18,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 
-	"github.com/labbs/terraform-provider-linux/internal/system"
-	"github.com/labbs/terraform-provider-linux/internal/transport"
+	"github.com/agoodkind/terraform-provider-linux/internal/system"
+	"github.com/agoodkind/terraform-provider-linux/internal/transport"
 )
 
 func TestAccFile(t *testing.T) {

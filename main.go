@@ -10,7 +10,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 
-	"github.com/labbs/terraform-provider-linux/internal/provider"
+	"github.com/agoodkind/terraform-provider-linux/internal/provider"
 )
 
 // version is set by goreleaser.

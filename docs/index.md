@@ -12,7 +12,7 @@ Everything runs through `/bin/sh` with standard tools (coreutils, `sed`, `system
 
 ## Installation
 
-The provider is published on the [Terraform Registry](https://registry.terraform.io/providers/labbs/linux/latest). Declare it in your configuration:
+The provider is published to the private registry at `registry.tf.infra.goodkind.io/goodkind/linux`. Declare it in your configuration:
 
 ```terraform
 terraform {
@@ -20,7 +20,7 @@ terraform {
 
   required_providers {
     linux = {
-      source  = "labbs/linux"
+      source  = "registry.tf.infra.goodkind.io/goodkind/linux"
       version = "~> 1.0"
     }
   }

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/labbs/terraform-provider-linux/internal/transport"
+	"github.com/agoodkind/terraform-provider-linux/internal/transport"
 )
 
 // exitNotFound is the exit status scripts use to report a missing file.

@@ -15,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 
-	"github.com/labbs/terraform-provider-linux/internal/system"
+	"github.com/agoodkind/terraform-provider-linux/internal/system"
 )
 
 // testTarGz builds a gzipped tarball of files, all under the directory

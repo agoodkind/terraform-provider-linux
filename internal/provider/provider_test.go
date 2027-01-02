@@ -23,8 +23,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/labbs/terraform-provider-linux/internal/system"
-	"github.com/labbs/terraform-provider-linux/internal/transport"
+	"github.com/agoodkind/terraform-provider-linux/internal/system"
+	"github.com/agoodkind/terraform-provider-linux/internal/transport"
 )
 
 // testAccProviders serves the provider in-process for acceptance tests. The

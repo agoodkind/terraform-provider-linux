@@ -14,8 +14,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
-	"github.com/labbs/terraform-provider-linux/internal/patch"
-	"github.com/labbs/terraform-provider-linux/internal/system"
+	"github.com/agoodkind/terraform-provider-linux/internal/patch"
+	"github.com/agoodkind/terraform-provider-linux/internal/system"
 )
 
 var (
