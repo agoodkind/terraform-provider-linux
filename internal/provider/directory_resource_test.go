@@ -9,7 +9,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
-	"github.com/labbs/terraform-provider-linux/internal/system"
+	"github.com/agoodkind/terraform-provider-linux/internal/system"
 )
 
 func TestAccDirectory(t *testing.T) {

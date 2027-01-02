@@ -31,6 +31,8 @@ var (
 )
 
 const (
+	envSSHAuthSock = "SSH_AUTH_SOCK"
+
 	// DefaultSSHPort is the port used when none is configured.
 	DefaultSSHPort = 22
 	// DefaultSSHTimeout bounds how long establishing a connection may take.
@@ -599,7 +601,7 @@ func (c *SSHConfig) agentSigners(ctx context.Context) (net.Conn, []ssh.Signer, e
 		return nil, nil, nil
 	}
 
-	socket := os.Getenv("SSH_AUTH_SOCK")
+	socket := os.Getenv(envSSHAuthSock)
 	if socket == "" {
 		return nil, nil, nil
 	}

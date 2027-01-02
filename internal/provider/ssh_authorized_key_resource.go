@@ -14,8 +14,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/labbs/terraform-provider-linux/internal/system"
-	"github.com/labbs/terraform-provider-linux/internal/textedit"
+	"github.com/agoodkind/terraform-provider-linux/internal/system"
+	"github.com/agoodkind/terraform-provider-linux/internal/textedit"
 )
 
 var _ resource.ResourceWithConfigure = (*sshAuthorizedKeyResource)(nil)

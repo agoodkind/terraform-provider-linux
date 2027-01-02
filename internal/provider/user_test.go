@@ -14,7 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"golang.org/x/crypto/ssh"
 
-	"github.com/labbs/terraform-provider-linux/internal/system"
+	"github.com/agoodkind/terraform-provider-linux/internal/system"
 )
 
 func TestAccUserAndGroup(t *testing.T) {
