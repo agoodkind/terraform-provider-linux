@@ -1,1 +1,1 @@
-# staticcheck-extra: generated_at=2026-12-26T05:27:28Z
+# staticcheck-extra: generated_at=2027-01-02T07:11:42Z
